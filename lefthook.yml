@@ -1,0 +1,32 @@
+pre-commit:
+  parallel: true
+  commands:
+    ruff-lint:
+      env: &lfx_env
+        PATH: "/opt/homebrew/bin:/usr/local/bin:$PATH"
+      glob: "*.py"
+      run: uv run ruff check {staged_files}
+      stage_fixed: true
+    ruff-format:
+      env: *lfx_env
+      glob: "*.py"
+      run: uv run ruff format --check {staged_files}
+      stage_fixed: true
+    pyright:
+      env: *lfx_env
+      glob: "*.py"
+      run: uv run pyright
+    golangci-lint:
+      env: *lfx_env
+      glob: "*.go"
+      run: cd api && golangci-lint run {staged_files}
+    gitleaks:
+      env: *lfx_env
+      run: gitleaks detect --verbose
+
+# Validate commit messages
+commit-msg:
+  scripts:
+    "commitlint":
+      env: *lfx_env
+      runner: bash

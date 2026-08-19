@@ -222,3 +222,6 @@ lefthook-local.yml
 
 # Database
 db/data/
+
+# vscode settinga
+.vscode/

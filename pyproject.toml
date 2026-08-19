@@ -1,5 +1,5 @@
 [project]
-name = "vgctr"
+name = "vgc-recommender"
 version = "0.1.0"
 description = "VGC team recommender using ML"
 readme = "README.md"
@@ -9,9 +9,70 @@ authors = [
 requires-python = ">=3.14"
 dependencies = []
 
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.15.0",
+    "pyright>=1.1.400",
+    "pandera>=0.25.0",
+    "pytest>=8.0.0",
+    "pytest-cov>=6.0.0",
+]
+
 [project.scripts]
-vgctr = "vgctr:main"
+vgc-recommender = "vgc_recommender:main"
 
 [build-system]
 requires = ["uv_build>=0.12.5,<0.13.0"]
 build-backend = "uv_build"
+
+# ── Ruff ──────────────────────────────────────────────────────────────
+[tool.ruff]
+line-length = 88
+target-version = "py314"
+src = ["src", "pipeline"]
+
+[tool.ruff.lint]
+select = [
+    "E",     # pycodestyle errors
+    "W",     # pycodestyle warnings
+    "F",     # pyflakes
+    "I",     # isort
+    "B",     # flake8-bugbear
+    "UP",    # pyupgrade
+    "RUF",   # ruff-specific rules
+    "C4",    # flake8-comprehensions
+    "SIM",   # flake8-simplify
+    "PL",    # pylint
+    "RET",   # flake8-return
+    "ARG",   # flake8-unused-arguments
+    "T20",   # flake8-print (disallow print in prod)
+    "PT",    # flake8-pytest-style
+    "TCH",   # flake8-type-checking
+    "ERA",   # eradicate (commented-out code)
+]
+ignore = [
+    "PLR0913",  # too many arguments — acceptable in data pipelines
+    "PLR0912",  # too many branches — acceptable in complex transforms
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["vgc_recommender"]
+
+# ── Pyright ───────────────────────────────────────────────────────────
+[tool.pyright]
+venv = ".venv"
+venvPath = "."
+pythonVersion = "3.14"
+typeCheckingMode = "strict"
+include = ["src"]
+exclude = [".venv", "node_modules", "__pycache__"]
+reportMissingTypeStubs = false
+
+# ── Pytest ────────────────────────────────────────────────────────────
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v --tb=short --strict-markers"
+markers = [
+    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "integration: marks tests requiring external services",
+]

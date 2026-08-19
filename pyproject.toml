@@ -1,0 +1,17 @@
+[project]
+name = "vgctr"
+version = "0.1.0"
+description = "VGC team recommender using ML"
+readme = "README.md"
+authors = [
+    { name = "Alejandro Matías Astorga", email = "alejandromatiasastorga@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = []
+
+[project.scripts]
+vgctr = "vgctr:main"
+
+[build-system]
+requires = ["uv_build>=0.12.5,<0.13.0"]
+build-backend = "uv_build"

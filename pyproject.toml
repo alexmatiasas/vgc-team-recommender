@@ -1,5 +1,5 @@
 [project]
-name = "vgctr"
+name = "vgc-recommender"
 version = "0.1.0"
 description = "VGC team recommender using ML"
 readme = "README.md"
@@ -19,7 +19,7 @@ dev = [
 ]
 
 [project.scripts]
-vgctr = "vgctr:main"
+vgc-recommender = "vgc_recommender:main"
 
 [build-system]
 requires = ["uv_build>=0.12.5,<0.13.0"]
@@ -56,7 +56,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["vgctr"]
+known-first-party = ["vgc_recommender"]
 
 # ── Pyright ───────────────────────────────────────────────────────────
 [tool.pyright]

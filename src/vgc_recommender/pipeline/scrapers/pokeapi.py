@@ -1,10 +1,11 @@
 """PokeAPI scraper — fetch Pokemon data and populate dimension tables.
 
 Fetches the full Pokedex from PokeAPI (https://pokeapi.co):
+- dim_type (20 types) + dim_type_effectiveness (20x20 chart)
+- dim_move (900+ moves, with type/category/power/accuracy/pp)
+- dim_ability (300+ abilities, with effect_text)
+- dim_item (competitive subset, ~100 items)
 - dim_pokemon_species (~1000+ species)
-- dim_type (20 types)
-- dim_ability (300+ abilities)
-- dim_move (900+ moves)
 - species_type, species_ability, species_move (junction tables)
 
 Usage:
@@ -19,6 +20,7 @@ from vgc_recommender.pipeline.config.logging import get_logger
 from vgc_recommender.pipeline.config.settings import settings
 from vgc_recommender.pipeline.models.dimensions import DimPokemonSpecies
 from vgc_recommender.pipeline.scrapers.base import RateLimiter, fetch_json, retry
+from vgc_recommender.pipeline.scrapers.competitive_items import COMPETITIVE_ITEMS
 from vgc_recommender.pipeline.utils.db import get_connection
 
 logger = get_logger(__name__)
@@ -47,11 +49,70 @@ TYPE_MAP: dict[str, int] = {
     "unknown": 20,
 }
 
+# Reverse map: PokeAPI type name -> our type_id (for type effectiveness scraper)
+REVERSE_TYPE_MAP: dict[str, int] = {v: k for k, v in TYPE_MAP.items()}  # type:  ignore
+
+# Damage class map: PokeAPI damage_class.name -> our category enum
+DAMAGE_CLASS_MAP: dict[str, str] = {
+    "physical": "physical",
+    "special": "special",
+    "status": "status",
+}
+
+# ═══════════════════════════════════════════════════════════════════════
 # SQL constants
+# ═══════════════════════════════════════════════════════════════════════
+
+# ── Type ───────────────────────────────────────────────────────────────
 SQL_INSERT_TYPE = (
     "INSERT INTO dim_type (type_id, name) "
-    "VALUES (%s, %s) ON CONFLICT (type_id) DO NOTHING"
+    "VALUES (%s, %s) ON CONFLICT (type_id) DO UPDATE SET name = EXCLUDED.name"
 )
+
+# ── Type effectiveness ─────────────────────────────────────────────────
+SQL_INSERT_TYPE_EFFECTIVENESS = (
+    "INSERT INTO dim_type_effectiveness "
+    "(attacking_type_id, defending_type_id, multiplier) "
+    "VALUES (%s, %s, %s) ON CONFLICT (attacking_type_id, defending_type_id) "
+    "DO UPDATE SET multiplier = EXCLUDED.multiplier"
+)
+
+# ── Move ───────────────────────────────────────────────────────────────
+SQL_SELECT_MOVE = "SELECT move_id FROM dim_move WHERE name = %s"
+SQL_SELECT_MAX_MOVE = "SELECT COALESCE(MAX(move_id), 0) + 1 AS next_id FROM dim_move"
+SQL_INSERT_MOVE = (
+    "INSERT INTO dim_move "
+    "(move_id, name, type_id, category, base_power, accuracy, priority, pp) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+    "ON CONFLICT (move_id) DO UPDATE SET "
+    "name = EXCLUDED.name, type_id = EXCLUDED.type_id, "
+    "category = EXCLUDED.category, base_power = EXCLUDED.base_power, "
+    "accuracy = EXCLUDED.accuracy, priority = EXCLUDED.priority, "
+    "pp = EXCLUDED.pp"
+)
+
+# ── Ability ────────────────────────────────────────────────────────────
+SQL_SELECT_ABILITY = "SELECT ability_id FROM dim_ability WHERE name = %s"
+SQL_SELECT_MAX_ABILITY = (
+    "SELECT COALESCE(MAX(ability_id), 0) + 1 AS next_id FROM dim_ability"
+)
+SQL_INSERT_ABILITY = (
+    "INSERT INTO dim_ability (ability_id, name, effect_text) "
+    "VALUES (%s, %s, %s) ON CONFLICT (ability_id) DO UPDATE SET "
+    "name = EXCLUDED.name, effect_text = EXCLUDED.effect_text"
+    " RETURNING ability_id"
+)
+
+# ── Item ───────────────────────────────────────────────────────────────
+SQL_SELECT_ITEM = "SELECT item_id FROM dim_item WHERE name = %s"
+SQL_SELECT_MAX_ITEM = "SELECT COALESCE(MAX(item_id), 0) + 1 AS next_id FROM dim_item"
+SQL_INSERT_ITEM = (
+    "INSERT INTO dim_item (item_id, name, category) "
+    "VALUES (%s, %s, %s) ON CONFLICT (item_id) DO UPDATE SET "
+    "name = EXCLUDED.name, category = EXCLUDED.category"
+)
+
+# ── Pokemon species ────────────────────────────────────────────────────
 SQL_INSERT_SPECIES = (
     "INSERT INTO dim_pokemon_species "
     "(species_id, name, base_species_id, base_hp, base_atk, base_def, "
@@ -59,32 +120,25 @@ SQL_INSERT_SPECIES = (
     "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
     "ON CONFLICT (species_id) DO NOTHING"
 )
+
+# ── Junction tables ────────────────────────────────────────────────────
 SQL_INSERT_SPECIES_TYPE = (
     "INSERT INTO species_type (species_id, type_id, slot) "
     "VALUES (%s, %s, %s) ON CONFLICT DO NOTHING"
-)
-SQL_SELECT_ABILITY = "SELECT ability_id FROM dim_ability WHERE name = %s"
-SQL_SELECT_MAX_ABILITY = (
-    "SELECT COALESCE(MAX(ability_id), 0) + 1 AS next_id FROM dim_ability"
-)
-SQL_INSERT_ABILITY = (
-    "INSERT INTO dim_ability (ability_id, name) "
-    "VALUES (%s, %s) ON CONFLICT DO NOTHING RETURNING ability_id"
 )
 SQL_INSERT_SPECIES_ABILITY = (
     "INSERT INTO species_ability (species_id, ability_id, slot) "
     "VALUES (%s, %s, %s) ON CONFLICT DO NOTHING"
 )
-SQL_SELECT_MOVE = "SELECT move_id FROM dim_move WHERE name = %s"
-SQL_SELECT_MAX_MOVE = "SELECT COALESCE(MAX(move_id), 0) + 1 AS next_id FROM dim_move"
-SQL_INSERT_MOVE = (
-    "INSERT INTO dim_move (move_id, name, category) "
-    "VALUES (%s, %s, 'status') ON CONFLICT DO NOTHING RETURNING move_id"
-)
+SQL_SELECT_MOVE_BY_NAME = "SELECT move_id FROM dim_move WHERE name = %s"
 SQL_INSERT_SPECIES_MOVE = (
     "INSERT INTO species_move (species_id, move_id) "
     "VALUES (%s, %s) ON CONFLICT DO NOTHING"
 )
+SQL_DELETE_ALL_SPECIES_MOVE = "DELETE FROM species_move"
+
+# ── Move name cache ────────────────────────────────────────────────────
+SQL_SELECT_ALL_MOVES = "SELECT move_id, name FROM dim_move"
 
 
 class PokeAPIScraper:
@@ -94,9 +148,13 @@ class PokeAPIScraper:
         self.base_url = settings.pokeapi_base_url
         self.rate_limiter = RateLimiter(settings.pokeapi_rate_limit_delay)
         self.timeout = settings.pokeapi_request_timeout
+        # Move name -> ID cache, populated by scrape_moves()
+        self._move_name_to_id: dict[str, int] = {}
         logger.info("pokeapi_scraper_initialized base_url=%s", self.base_url)
 
-    # ── Fetchers ───────────────────────────────────────────────────────
+    # ═══════════════════════════════════════════════════════════════════
+    # Fetchers
+    # ═══════════════════════════════════════════════════════════════════
 
     @retry(max_attempts=3)
     def _fetch_pokemon_list(self) -> list[dict[str, str]]:
@@ -118,11 +176,42 @@ class PokeAPIScraper:
         return data["results"]
 
     @retry(max_attempts=3)
-    def _fetch_ability_details(self, url: str) -> dict[str, object]:
-        """Fetch ability details."""
+    def _fetch_type_details(self, url: str) -> dict[str, object]:
+        """Fetch type details including damage_relations."""
         return fetch_json(url, timeout=self.timeout)
 
-    # ── Extractors ─────────────────────────────────────────────────────
+    @retry(max_attempts=3)
+    def _fetch_move_list(self) -> list[dict[str, str]]:
+        """Fetch the full list of moves (name + URL)."""
+        url = f"{self.base_url}/move?limit=10000"
+        data = fetch_json(url, timeout=self.timeout)
+        return data["results"]
+
+    @retry(max_attempts=3)
+    def _fetch_move_details(self, url: str) -> dict[str, object]:
+        """Fetch detailed info for one move."""
+        return fetch_json(url, timeout=self.timeout)
+
+    @retry(max_attempts=3)
+    def _fetch_ability_list(self) -> list[dict[str, str]]:
+        """Fetch the full list of abilities (name + URL)."""
+        url = f"{self.base_url}/ability?limit=10000"
+        data = fetch_json(url, timeout=self.timeout)
+        return data["results"]
+
+    @retry(max_attempts=3)
+    def _fetch_ability_details(self, url: str) -> dict[str, object]:
+        """Fetch detailed info for one ability."""
+        return fetch_json(url, timeout=self.timeout)
+
+    @retry(max_attempts=3)
+    def _fetch_item_details(self, url: str) -> dict[str, object]:
+        """Fetch detailed info for one item."""
+        return fetch_json(url, timeout=self.timeout)
+
+    # ═══════════════════════════════════════════════════════════════════
+    # Extractors
+    # ═══════════════════════════════════════════════════════════════════
 
     def _extract_pokemon(self, details: dict[str, object]) -> DimPokemonSpecies:
         """Extract Pokemon species from API response."""
@@ -137,7 +226,6 @@ class PokeAPIScraper:
         pokemon_id: int = details["id"]  # type: ignore[union-attr]
 
         # Extract base_species_id from species.url
-        # e.g. /pokemon-species/479/ -> 479 (base Rotom)
         base_species_id: int | None = None
         species_url: str = details["species"]["url"]  # type: ignore[index, union-attr]
         match = re.search(r"/pokemon-species/(\d+)/", species_url)  # type: ignore
@@ -181,17 +269,120 @@ class PokeAPIScraper:
             result.append((ability_name, is_hidden))  # type: ignore
         return result
 
-    def _extract_moves(self, details: dict[str, object]) -> list[str]:
-        """Extract move names from API response."""
+    def _extract_move_names(self, details: dict[str, object]) -> list[str]:
+        """Extract move names from Pokemon API response."""
         moves_raw = details["moves"]  # type: ignore[index]
         return [m["move"]["name"] for m in moves_raw]  # type: ignore[union-attr]
 
-    # ── DB Inserters ───────────────────────────────────────────────────
+    def _extract_move_details(
+        self, details: dict[str, object]
+    ) -> tuple[str, str, str, int | None, int | None, int, int | None]:
+        """Extract move data from /move/{id} response.
+
+        Returns:
+            (name, type_name, category, base_power, accuracy, priority, pp)
+        """
+        name: str = details["name"]  # type: ignore[union-attr]
+        type_name: str = details["type"]["name"]  # type: ignore[index, union-attr]
+        damage_class_name: str = details["damage_class"]["name"]  # type: ignore[index, union-attr]
+        category = DAMAGE_CLASS_MAP.get(damage_class_name, "status")  # type: ignore
+
+        # Power is None for status moves
+        power_raw = details["power"]  # type: ignore[index]
+        base_power: int | None = int(power_raw) if power_raw else None  # type: ignore
+
+        # Accuracy is None for moves that always hit
+        acc_raw = details["accuracy"]  # type: ignore[index]
+        accuracy: int | None = int(acc_raw) if acc_raw else None  # type: ignore
+
+        priority: int = int(details["priority"])  # type: ignore[index]
+        pp: int | None = int(details["pp"]) if details.get("pp") else None  # type: ignore[index]
+
+        return name, type_name, category, base_power, accuracy, priority, pp  # type: ignore
+
+    def _extract_ability_effect(self, details: dict[str, object]) -> str | None:
+        """Extract English effect text from ability API response."""
+        effect_entries = details.get("effect_entries", [])  # type: ignore[union-attr]
+        for entry in effect_entries:  # type: ignore[union-attr]
+            lang = entry.get("language", {}).get("name")  # type: ignore[union-attr]
+            if lang == "en":
+                return entry.get("effect", None)  # type: ignore[union-attr]
+        return None
+
+    # ═══════════════════════════════════════════════════════════════════
+    # DB Inserters
+    # ═══════════════════════════════════════════════════════════════════
 
     def _insert_type(self, conn: object, type_id: int, name: str) -> None:
-        """Insert a type if it doesn't exist."""
+        """Insert a type (upsert)."""
         with conn.cursor() as cur:  # type: ignore[union-attr]
             cur.execute(SQL_INSERT_TYPE, (type_id, name))  # type: ignore
+
+    def _insert_type_effectiveness(
+        self, conn: object, attacking_id: int, defending_id: int, multiplier: float
+    ) -> None:
+        """Insert a type effectiveness entry (upsert)."""
+        with conn.cursor() as cur:  # type: ignore[union-attr]
+            cur.execute(  # type: ignore
+                SQL_INSERT_TYPE_EFFECTIVENESS,
+                (attacking_id, defending_id, multiplier),
+            )
+
+    def _insert_move(  # noqa: PLR0917
+        self,
+        conn: object,
+        move_id: int,
+        name: str,
+        type_id: int,
+        category: str,
+        base_power: int | None,
+        accuracy: int | None,
+        priority: int,
+        pp: int | None,
+    ) -> None:
+        """Insert a move with all attributes (upsert)."""
+        with conn.cursor() as cur:  # type: ignore[union-attr]
+            cur.execute(  # type: ignore
+                SQL_INSERT_MOVE,
+                (move_id, name, type_id, category, base_power, accuracy, priority, pp),
+            )
+
+    def _insert_ability(
+        self, conn: object, name: str, effect_text: str | None, api_id: int = 0
+    ) -> int:
+        """Insert an ability (upsert) and return its ID.
+
+        If api_id is provided (>0), use it as the ability_id for new inserts.
+        Otherwise, auto-generate from MAX(ability_id) + 1.
+        """
+        with conn.cursor() as cur:  # type: ignore[union-attr]
+            cur.execute(SQL_SELECT_ABILITY, (name,))  # type: ignore
+            row = cur.fetchone()  # type: ignore
+            if row:
+                existing_id: int = row["ability_id"]  # type: ignore[return-value]
+                # Update effect_text even if ability exists
+                cur.execute(  # type: ignore
+                    "UPDATE dim_ability SET effect_text = %s "
+                    "WHERE ability_id = %s AND effect_text IS NULL",
+                    (effect_text, existing_id),
+                )
+                return existing_id  # type: ignore
+
+            if api_id > 0:
+                new_id = api_id
+            else:
+                cur.execute(SQL_SELECT_MAX_ABILITY)  # type: ignore
+                new_id = cur.fetchone()["next_id"]  # type: ignore[union-attr]
+            cur.execute(SQL_INSERT_ABILITY, (new_id, name, effect_text))  # type: ignore
+            result = cur.fetchone()  # type: ignore
+            return result["ability_id"] if result else new_id  # type: ignore[return-value]
+
+    def _insert_item(
+        self, conn: object, item_id: int, name: str, category: str | None
+    ) -> None:
+        """Insert an item (upsert)."""
+        with conn.cursor() as cur:  # type: ignore[union-attr]
+            cur.execute(SQL_INSERT_ITEM, (item_id, name, category))  # type: ignore
 
     def _insert_species(self, conn: object, pokemon: DimPokemonSpecies) -> None:
         """Insert a Pokemon species."""
@@ -222,20 +413,6 @@ class PokeAPIScraper:
             for sid, tid, slot in type_tuples:
                 cur.execute(SQL_INSERT_SPECIES_TYPE, (sid, tid, slot))  # type: ignore
 
-    def _insert_ability(self, conn: object, name: str) -> int:
-        """Insert an ability and return its ID (or existing ID)."""
-        with conn.cursor() as cur:  # type: ignore[union-attr]
-            cur.execute(SQL_SELECT_ABILITY, (name,))  # type: ignore
-            row = cur.fetchone()  # type: ignore
-            if row:
-                return row["ability_id"]  # type: ignore[return-value]
-
-            cur.execute(SQL_SELECT_MAX_ABILITY)  # type: ignore
-            new_id: int = cur.fetchone()["next_id"]  # type: ignore[union-attr]
-            cur.execute(SQL_INSERT_ABILITY, (new_id, name))  # type: ignore
-            result = cur.fetchone()  # type: ignore
-            return result["ability_id"] if result else new_id  # type: ignore[return-value]
-
     def _insert_species_abilities(
         self,
         conn: object,
@@ -244,7 +421,15 @@ class PokeAPIScraper:
     ) -> None:
         """Insert species-ability relationships."""
         for name, is_hidden in abilities:
-            ability_id = self._insert_ability(conn, name)
+            # Ensure ability exists in dim_ability (with minimal data)
+            self._insert_ability(conn, name, None)
+            # Now look up the actual ID
+            with conn.cursor() as cur:  # type: ignore[union-attr]
+                cur.execute(SQL_SELECT_ABILITY, (name,))  # type: ignore
+                row = cur.fetchone()  # type: ignore
+                if not row:
+                    continue
+                ability_id: int = row["ability_id"]  # type: ignore[return-value]
             slot = "hidden" if is_hidden else "slot_1"
             with conn.cursor() as cur:  # type: ignore[union-attr]
                 cur.execute(  # type: ignore
@@ -252,44 +437,273 @@ class PokeAPIScraper:
                     (species_id, ability_id, slot),
                 )
 
-    def _insert_move(self, conn: object, name: str) -> int:
-        """Insert a move and return its ID (or existing ID)."""
-        with conn.cursor() as cur:  # type: ignore[union-attr]
-            cur.execute(SQL_SELECT_MOVE, (name,))  # type: ignore
-            row = cur.fetchone()  # type: ignore
-            if row:
-                return row["move_id"]  # type: ignore[return-value]
-
-            cur.execute(SQL_SELECT_MAX_MOVE)  # type: ignore
-            new_id: int = cur.fetchone()["next_id"]  # type: ignore[union-attr]
-            cur.execute(SQL_INSERT_MOVE, (new_id, name))  # type: ignore
-            result = cur.fetchone()  # type: ignore
-            return result["move_id"] if result else new_id  # type: ignore[return-value]
-
-    def _insert_species_moves(
-        self, conn: object, species_id: int, moves: list[str]
+    def _insert_species_moves_from_names(
+        self, conn: object, species_id: int, move_names: list[str]
     ) -> None:
-        """Insert species-move relationships (limited to 20 per species)."""
-        for name in moves[:20]:
-            move_id = self._insert_move(conn, name)
+        """Insert species-move relationships by looking up move IDs from names."""
+        for name in move_names:
+            # Look up move_id from the cache (populated by scrape_moves)
+            move_id = self._move_name_to_id.get(name)
+            if move_id is None:
+                # Fallback: query the database directly
+                with conn.cursor() as cur:  # type: ignore[union-attr]
+                    cur.execute(SQL_SELECT_MOVE_BY_NAME, (name,))  # type: ignore
+                    row = cur.fetchone()  # type: ignore
+                    if row:
+                        move_id = row["move_id"]  # type: ignore[return-value]
+                    else:
+                        continue  # Move not found, skip
             with conn.cursor() as cur:  # type: ignore[union-attr]
                 cur.execute(SQL_INSERT_SPECIES_MOVE, (species_id, move_id))  # type: ignore
 
-    # ── Main Scraper ───────────────────────────────────────────────────
+    # ═══════════════════════════════════════════════════════════════════
+    # Scrapers — each populates one dimension table
+    # ═══════════════════════════════════════════════════════════════════
 
     def scrape_types(self, conn: object) -> None:
         """Scrape all Pokemon types from PokeAPI."""
         logger.info("scraping_types")
         types = self._fetch_type_list()
         for i, t in enumerate(types, 1):
-            name: str = t["name"]
+            name: str = t["name"].title()  # capitalize consistently
             self._insert_type(conn, i, name)
             logger.info("type_inserted type_id=%d name=%s", i, name)
             self.rate_limiter.wait()
         logger.info("types_scraped count=%d", len(types))
 
+    def scrape_type_effectiveness(self, conn: object) -> None:
+        """Scrape the full type effectiveness chart from PokeAPI.
+
+        For each type, fetches /type/{id} and reads damage_relations to build
+        the 20x20 multiplier matrix.
+        """
+        logger.info("scraping_type_effectiveness")
+        type_names = list(TYPE_MAP.keys())[:18]  # only the 18 main types
+        total_inserted = 0
+
+        for type_name in type_names:
+            type_id = TYPE_MAP[type_name]
+            url = f"{self.base_url}/type/{type_id}"
+            try:
+                details = self._fetch_type_details(url)
+                relations = details["damage_relations"]  # type: ignore[index]
+
+                # Build sets of types for each multiplier
+                double_to = {
+                    TYPE_MAP.get(d["name"], 0)  # type: ignore[index]
+                    for d in relations["double_damage_to"]  # type: ignore[index]
+                }
+                half_to = {
+                    TYPE_MAP.get(d["name"], 0)  # type: ignore[index]
+                    for d in relations["half_damage_to"]  # type: ignore[index]
+                }
+                no_to = {
+                    TYPE_MAP.get(d["name"], 0)  # type: ignore[index]
+                    for d in relations["no_damage_to"]  # type: ignore[index]
+                }
+
+                # Insert all 20 defender types for this attacker
+                for defender_id in range(1, 21):
+                    if defender_id in no_to:
+                        multiplier = 0.0
+                    elif defender_id in double_to:
+                        multiplier = 2.0
+                    elif defender_id in half_to:
+                        multiplier = 0.5
+                    else:
+                        multiplier = 1.0
+                    self._insert_type_effectiveness(
+                        conn, type_id, defender_id, multiplier
+                    )
+                    total_inserted += 1
+
+                logger.info(
+                    "type_effectiveness_scraped type=%s double_to=%d "
+                    "half_to=%d no_to=%d",
+                    type_name,
+                    len(double_to),
+                    len(half_to),
+                    len(no_to),
+                )
+                self.rate_limiter.wait()
+
+            except Exception as e:
+                logger.error(
+                    "type_effectiveness_error type=%s error=%s", type_name, str(e)
+                )
+                conn.rollback()  # type: ignore[union-attr]
+                continue
+
+        logger.info("type_effectiveness_scraped total_entries=%d", total_inserted)
+
+    def scrape_moves(self, conn: object) -> None:
+        """Scrape all moves from /move/{id} and populate dim_move.
+
+        This replaces the broken insert that previously hardcoded category='status'.
+        Also builds an internal name->ID cache for junction table inserts.
+        """
+        logger.info("scrape_moves_started")
+        move_list = self._fetch_move_list()
+        total = len(move_list)
+        inserted = 0
+        errors = 0
+
+        for i, m in enumerate(move_list, 1):
+            name: str = m["name"]
+            url: str = m["url"]
+            try:
+                details = self._fetch_move_details(url)
+                (
+                    move_name,
+                    type_name,
+                    category,
+                    base_power,
+                    accuracy,
+                    priority,
+                    pp,
+                ) = self._extract_move_details(details)
+
+                type_id = TYPE_MAP.get(type_name, 0)
+                if not type_id:
+                    logger.warning(
+                        "move_unknown_type move=%s type=%s", move_name, type_name
+                    )
+                    errors += 1
+                    continue
+
+                # Use the URL-derived ID (move_id from /move/{id})
+                match = re.search(r"/move/(\d+)/", url)  # type: ignore
+                if not match:
+                    logger.warning("move_no_id move=%s url=%s", move_name, url)
+                    errors += 1
+                    continue
+                move_id = int(match.group(1))
+
+                self._insert_move(
+                    conn,
+                    move_id,
+                    move_name,
+                    type_id,
+                    category,
+                    base_power,
+                    accuracy,
+                    priority,
+                    pp,
+                )
+
+                # Cache for junction table lookups later
+                self._move_name_to_id[move_name] = move_id
+                inserted += 1
+
+                if i % 100 == 0:
+                    logger.info("moves_progress %d/%d", i, total)
+
+                self.rate_limiter.wait()
+
+            except Exception as e:
+                logger.error("move_error name=%s error=%s", name, str(e))
+                errors += 1
+                conn.rollback()  # type: ignore[union-attr]
+                continue
+
+        logger.info(
+            "scrape_moves_completed inserted=%d errors=%d total=%d",
+            inserted,
+            errors,
+            total,
+        )
+
+    def scrape_abilities(self, conn: object) -> None:
+        """Scrape all abilities from /ability/{id} and populate dim_ability."""
+        logger.info("scrape_abilities_started")
+        ability_list = self._fetch_ability_list()
+        total = len(ability_list)
+        inserted = 0
+        errors = 0
+
+        for i, a in enumerate(ability_list, 1):
+            name: str = a["name"]
+            url: str = a["url"]
+            try:
+                details = self._fetch_ability_details(url)
+                effect_text = self._extract_ability_effect(details)
+
+                # Use URL-derived ID
+                match = re.search(r"/ability/(\d+)/", url)  # type: ignore
+                if not match:
+                    logger.warning("ability_no_id name=%s url=%s", name, url)
+                    errors += 1
+                    continue
+                ability_id = int(match.group(1))
+
+                self._insert_ability(conn, name, effect_text, api_id=ability_id)
+                inserted += 1
+
+                if i % 50 == 0:
+                    logger.info("abilities_progress %d/%d", i, total)
+
+                self.rate_limiter.wait()
+
+            except Exception as e:
+                logger.error("ability_error name=%s error=%s", name, str(e))
+                errors += 1
+                conn.rollback()  # type: ignore[union-attr]
+                continue
+
+        logger.info(
+            "scrape_abilities_completed inserted=%d errors=%d total=%d",
+            inserted,
+            errors,
+            total,
+        )
+
+    def scrape_items(self, conn: object) -> None:
+        """Scrape competitively relevant items from /item/{id}."""
+        logger.info("scrape_items_started")
+        inserted = 0
+        errors = 0
+
+        for pokeapi_name, category in COMPETITIVE_ITEMS:
+            try:
+                # PokeAPI item names use lowercase with hyphens
+                url = f"{self.base_url}/item/{pokeapi_name}"
+                details = self._fetch_item_details(url)
+
+                item_name: str = details["name"]  # type: ignore[union-attr]
+                item_id: int = details["id"]  # type: ignore[union-attr]
+
+                self._insert_item(conn, item_id, item_name, category)
+                inserted += 1
+                self.rate_limiter.wait()
+
+            except Exception as e:
+                logger.error("item_error name=%s error=%s", pokeapi_name, str(e))
+                errors += 1
+                conn.rollback()  # type: ignore[union-attr]
+                continue
+
+        logger.info(
+            "scrape_items_completed inserted=%d errors=%d",
+            inserted,
+            errors,
+        )
+
     def scrape_pokemon(self, conn: object) -> None:
-        """Scrape all Pokemon species from PokeAPI."""
+        """Scrape all Pokemon species from PokeAPI.
+
+        Populates dim_pokemon_species, species_type, species_ability,
+        and species_move (junction tables only — dim_move must be
+        populated first by scrape_moves()).
+        """
+        # Load move name->ID cache from DB if not already populated
+        if not self._move_name_to_id:
+            logger.info("loading_move_cache_from_db")
+            with conn.cursor() as cur:  # type: ignore[union-attr]
+                cur.execute(SQL_SELECT_ALL_MOVES)  # type: ignore
+                for row in cur:  # type: ignore[union-attr]
+                    self._move_name_to_id[row["name"]] = row["move_id"]  # type: ignore[index]
+            logger.info("move_cache_loaded count=%d", len(self._move_name_to_id))
+
         pokemon_list = self._fetch_pokemon_list()
         total = len(pokemon_list)
         logger.info("pokemon_list_fetched count=%d", total)
@@ -309,12 +723,14 @@ class PokeAPIScraper:
                 pokemon = self._extract_pokemon(details)
                 types = self._extract_types(details)
                 abilities = self._extract_abilities(details)
-                moves = self._extract_moves(details)
+                move_names = self._extract_move_names(details)
 
                 self._insert_species(conn, pokemon)
                 self._insert_species_types(conn, pokemon.species_id, types)
                 self._insert_species_abilities(conn, pokemon.species_id, abilities)
-                self._insert_species_moves(conn, pokemon.species_id, moves)
+                self._insert_species_moves_from_names(
+                    conn, pokemon.species_id, move_names
+                )
 
                 logger.info(
                     "pokemon_saved species_id=%d name=%s",
@@ -333,9 +749,30 @@ class PokeAPIScraper:
                 continue
 
     def scrape_all(self) -> None:
-        """Run the full PokeAPI scrape."""
+        """Run the full PokeAPI scrape.
+
+        Orchestration order:
+        1. Types (dim_type)
+        2. Type effectiveness (dim_type_effectiveness)
+        3. Moves (dim_move) — must precede pokemon, which populates species_move
+        4. Abilities (dim_ability)
+        5. Items (dim_item)
+        6. Pokemon species + junction tables (dim_pokemon_species, species_type,
+           species_ability, species_move)
+        """
         logger.info("pokeapi_scrape_started")
         with get_connection() as conn:
             self.scrape_types(conn)
+            self.scrape_type_effectiveness(conn)
+            self.scrape_moves(conn)
+            self.scrape_abilities(conn)
+            self.scrape_items(conn)
+
+            # Clear junction tables before repopulating
+            logger.info("clearing_junction_tables")
+            with conn.cursor() as cur:  # type: ignore[union-attr]
+                cur.execute(SQL_DELETE_ALL_SPECIES_MOVE)  # type: ignore
+            conn.commit()  # type: ignore[union-attr]
+
             self.scrape_pokemon(conn)
         logger.info("pokeapi_scrape_completed")

@@ -482,54 +482,58 @@ class PokeAPIScraper:
 
         For each type, fetches /type/{id} and reads damage_relations to build
         the 20x20 multiplier matrix.
+
+        Uses the DEFENDER perspective (double_damage_from, half_damage_from,
+        no_damage_from) because the attacker perspective (double_damage_to)
+        is incomplete in PokeAPI's data.
         """
         logger.info("scraping_type_effectiveness")
         type_names = list(TYPE_MAP.keys())[:18]  # only the 18 main types
         total_inserted = 0
 
         for type_name in type_names:
-            type_id = TYPE_MAP[type_name]
-            url = f"{self.base_url}/type/{type_id}"
+            defender_id = TYPE_MAP[type_name]
+            url = f"{self.base_url}/type/{defender_id}"
             try:
                 details = self._fetch_type_details(url)
                 relations = details["damage_relations"]  # type: ignore[index]
 
-                # Build sets of types for each multiplier
-                double_to = {
-                    TYPE_MAP.get(d["name"], 0)  # type: ignore[index]
-                    for d in relations["double_damage_to"]  # type: ignore[index]
+                # DEFENDER perspective: what types are super effective vs this type
+                weak_to = {
+                    TYPE_MAP.get(d["name"].lower(), 0)  # type: ignore[index]
+                    for d in relations["double_damage_from"]  # type: ignore[index]
                 }
-                half_to = {
-                    TYPE_MAP.get(d["name"], 0)  # type: ignore[index]
-                    for d in relations["half_damage_to"]  # type: ignore[index]
+                resists = {
+                    TYPE_MAP.get(d["name"].lower(), 0)  # type: ignore[index]
+                    for d in relations["half_damage_from"]  # type: ignore[index]
                 }
-                no_to = {
-                    TYPE_MAP.get(d["name"], 0)  # type: ignore[index]
-                    for d in relations["no_damage_to"]  # type: ignore[index]
+                immune_to = {
+                    TYPE_MAP.get(d["name"].lower(), 0)  # type: ignore[index]
+                    for d in relations["no_damage_from"]  # type: ignore[index]
                 }
 
-                # Insert all 20 defender types for this attacker
-                for defender_id in range(1, 21):
-                    if defender_id in no_to:
+                # Insert all 20 attacker types for this defender
+                for attacker_id in range(1, 21):
+                    if attacker_id in immune_to:
                         multiplier = 0.0
-                    elif defender_id in double_to:
+                    elif attacker_id in weak_to:
                         multiplier = 2.0
-                    elif defender_id in half_to:
+                    elif attacker_id in resists:
                         multiplier = 0.5
                     else:
                         multiplier = 1.0
                     self._insert_type_effectiveness(
-                        conn, type_id, defender_id, multiplier
+                        conn, attacker_id, defender_id, multiplier
                     )
                     total_inserted += 1
 
                 logger.info(
-                    "type_effectiveness_scraped type=%s double_to=%d "
-                    "half_to=%d no_to=%d",
+                    "type_effectiveness_scraped type=%s weak_to=%d "
+                    "resists=%d immune_to=%d",
                     type_name,
-                    len(double_to),
-                    len(half_to),
-                    len(no_to),
+                    len(weak_to),
+                    len(resists),
+                    len(immune_to),
                 )
                 self.rate_limiter.wait()
 

@@ -66,7 +66,7 @@ DAMAGE_CLASS_MAP: dict[str, str] = {
 # ── Type ───────────────────────────────────────────────────────────────
 SQL_INSERT_TYPE = (
     "INSERT INTO dim_type (type_id, name) "
-    "VALUES (%s, %s) ON CONFLICT (type_id) DO UPDATE SET name = EXCLUDED.name"
+    "VALUES (%s, %s) ON CONFLICT (type_id) DO NOTHING"
 )
 
 # ── Type effectiveness ─────────────────────────────────────────────────

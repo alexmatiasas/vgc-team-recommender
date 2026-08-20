@@ -541,24 +541,41 @@ class PokeAPIScraper:
 
         logger.info("type_effectiveness_scraped total_entries=%d", total_inserted)
 
-    def scrape_moves(self, conn: object) -> None:
+    def scrape_moves(self, conn: object) -> None:  # noqa: PLR0915
         """Scrape all moves from /move/{id} and populate dim_move.
 
         This replaces the broken insert that previously hardcoded category='status'.
         Also builds an internal name->ID cache for junction table inserts.
 
         Uses savepoints so a single failed move insert doesn't roll back
-        the entire batch.
+        the entire batch. On re-runs, skips moves already in DB with
+        complete data (type_id IS NOT NULL).
         """
-        logger.info("scrape_moves_started")
+        # Build cache of already-complete moves
+        existing_moves: set[int] = set()
+        with conn.cursor() as cur:  # type: ignore[union-attr]
+            cur.execute("SELECT move_id FROM dim_move WHERE type_id IS NOT NULL")  # type: ignore
+            existing_moves = {row["move_id"] for row in cur}  # type: ignore[union-attr]
+        logger.info("scrape_moves_started existing_moves=%d", len(existing_moves))
+
         move_list = self._fetch_move_list()
         total = len(move_list)
+        skipped = 0
         inserted = 0
         errors = 0
 
         for i, m in enumerate(move_list, 1):
             name: str = m["name"]
             url: str = m["url"]
+
+            # Skip moves already in DB with complete data
+            match = re.search(r"/move/(\d+)/", url)  # type: ignore
+            if match:
+                move_id = int(match.group(1))
+                if move_id in existing_moves:
+                    skipped += 1
+                    continue
+
             try:
                 details = self._fetch_move_details(url)
                 (
@@ -579,8 +596,6 @@ class PokeAPIScraper:
                     errors += 1
                     continue
 
-                # Use the URL-derived ID (move_id from /move/{id})
-                match = re.search(r"/move/(\d+)/", url)  # type: ignore
                 if not match:
                     logger.warning("move_no_id move=%s url=%s", move_name, url)
                     errors += 1
@@ -623,29 +638,52 @@ class PokeAPIScraper:
                 continue
 
         logger.info(
-            "scrape_moves_completed inserted=%d errors=%d total=%d",
+            "scrape_moves_completed skipped=%d inserted=%d errors=%d total=%d",
+            skipped,
             inserted,
             errors,
             total,
         )
 
     def scrape_abilities(self, conn: object) -> None:
-        """Scrape all abilities from /ability/{id} and populate dim_ability."""
-        logger.info("scrape_abilities_started")
+        """Scrape all abilities from /ability/{id} and populate dim_ability.
+
+        On re-runs, skips abilities already in DB with effect_text populated.
+        """
+        # Build cache of abilities with complete data
+        existing_abilities: set[int] = set()
+        with conn.cursor() as cur:  # type: ignore[union-attr]
+            cur.execute(  # type: ignore
+                "SELECT ability_id FROM dim_ability WHERE effect_text IS NOT NULL"
+            )
+            existing_abilities = {row["ability_id"] for row in cur}  # type: ignore[union-attr]
+        logger.info(  # type: ignore
+            "scrape_abilities_started existing_abilities=%d",
+            len(existing_abilities),
+        )
+
         ability_list = self._fetch_ability_list()
         total = len(ability_list)
+        skipped = 0
         inserted = 0
         errors = 0
 
         for i, a in enumerate(ability_list, 1):
             name: str = a["name"]
             url: str = a["url"]
+
+            # Skip abilities already in DB with complete data
+            match = re.search(r"/ability/(\d+)/", url)  # type: ignore
+            if match:
+                ability_id = int(match.group(1))
+                if ability_id in existing_abilities:
+                    skipped += 1
+                    continue
+
             try:
                 details = self._fetch_ability_details(url)
                 effect_text = self._extract_ability_effect(details)
 
-                # Use URL-derived ID
-                match = re.search(r"/ability/(\d+)/", url)  # type: ignore
                 if not match:
                     logger.warning("ability_no_id name=%s url=%s", name, url)
                     errors += 1
@@ -676,16 +714,27 @@ class PokeAPIScraper:
                 continue
 
         logger.info(
-            "scrape_abilities_completed inserted=%d errors=%d total=%d",
+            "scrape_abilities_completed skipped=%d inserted=%d errors=%d total=%d",
+            skipped,
             inserted,
             errors,
             total,
         )
 
     def scrape_items(self, conn: object) -> None:
-        """Scrape competitively relevant items from /item/{id}."""
-        logger.info("scrape_items_started")
+        """Scrape competitively relevant items from /item/{id}.
+
+        On re-runs, skips items already in DB.
+        """
+        # Build cache of existing items
+        existing_items: set[int] = set()
+        with conn.cursor() as cur:  # type: ignore[union-attr]
+            cur.execute("SELECT item_id FROM dim_item")  # type: ignore
+            existing_items = {row["item_id"] for row in cur}  # type: ignore[union-attr]
+        logger.info("scrape_items_started existing_items=%d", len(existing_items))
+
         inserted = 0
+        skipped = 0
         errors = 0
 
         for pokeapi_name, category in COMPETITIVE_ITEMS:
@@ -696,6 +745,11 @@ class PokeAPIScraper:
 
                 item_name: str = details["name"]  # type: ignore[union-attr]
                 item_id: int = details["id"]  # type: ignore[union-attr]
+
+                # Skip if already in DB
+                if item_id in existing_items:
+                    skipped += 1
+                    continue
 
                 with conn.cursor() as cur:  # type: ignore[union-attr]
                     cur.execute("SAVEPOINT sp_item")  # type: ignore
@@ -717,7 +771,8 @@ class PokeAPIScraper:
                 continue
 
         logger.info(
-            "scrape_items_completed inserted=%d errors=%d",
+            "scrape_items_completed skipped=%d inserted=%d errors=%d",
+            skipped,
             inserted,
             errors,
         )

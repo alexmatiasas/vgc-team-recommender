@@ -49,6 +49,31 @@ TYPE_MAP: dict[str, int] = {
     "unknown": 20,
 }
 
+# PokeAPI uses its own internal IDs (different from TYPE_MAP).
+# This mapping is used ONLY for fetching damage_relations from /type/{id}.
+# Source: https://pokeapi.co/api/v2/type (fetched once, stable).
+POKEAPI_TYPE_IDS: dict[str, int] = {
+    "normal": 1,
+    "fighting": 2,
+    "flying": 3,
+    "poison": 4,
+    "ground": 5,
+    "rock": 6,
+    "bug": 7,
+    "ghost": 8,
+    "steel": 9,
+    "fire": 10,
+    "water": 11,
+    "grass": 12,
+    "electric": 13,
+    "psychic": 14,
+    "ice": 15,
+    "dragon": 16,
+    "dark": 17,
+    "fairy": 18,
+    "stellar": 19,
+}
+
 # Damage class map: PokeAPI damage_class.name -> our category enum
 DAMAGE_CLASS_MAP: dict[str, str] = {
     "physical": "physical",
@@ -478,47 +503,44 @@ class PokeAPIScraper:
         logger.info("types_scraped count=%d", inserted)
 
     def scrape_type_effectiveness(self, conn: object) -> None:
-        """Scrape the full type effectiveness chart from PokeAPI.
+        """Scrape type effectiveness from PokeAPI.
 
-        For each type, fetches /type/{id} and reads damage_relations to build
-        the 20x20 multiplier matrix.
-
-        Uses the DEFENDER perspective (double_damage_from, half_damage_from,
-        no_damage_from) because the attacker perspective (double_damage_to)
-        is incomplete in PokeAPI's data.
+        PokeAPI uses its own internal type IDs (POKEAPI_TYPE_IDS) that differ
+        from our DB IDs (TYPE_MAP). We fetch damage_relations using PokeAPI IDs,
+        then map the type names back to our IDs for DB insertion.
         """
         logger.info("scraping_type_effectiveness")
-        type_names = list(TYPE_MAP.keys())[:18]  # only the 18 main types
+        type_names = list(TYPE_MAP.keys())[:18]  # our 18 competitive types
         total_inserted = 0
 
         for type_name in type_names:
-            defender_id = TYPE_MAP[type_name]
-            url = f"{self.base_url}/type/{defender_id}"
+            pokeapi_id = POKEAPI_TYPE_IDS[type_name]
+            url = f"{self.base_url}/type/{pokeapi_id}"
             try:
                 details = self._fetch_type_details(url)
                 relations = details["damage_relations"]  # type: ignore[index]
 
-                # DEFENDER perspective: what types are super effective vs this type
-                weak_to = {
+                # Build sets of OUR type IDs for each multiplier
+                double_to = {
                     TYPE_MAP.get(d["name"].lower(), 0)  # type: ignore[index]
-                    for d in relations["double_damage_from"]  # type: ignore[index]
+                    for d in relations["double_damage_to"]  # type: ignore[index]
                 }
-                resists = {
+                half_to = {
                     TYPE_MAP.get(d["name"].lower(), 0)  # type: ignore[index]
-                    for d in relations["half_damage_from"]  # type: ignore[index]
+                    for d in relations["half_damage_to"]  # type: ignore[index]
                 }
-                immune_to = {
+                no_to = {
                     TYPE_MAP.get(d["name"].lower(), 0)  # type: ignore[index]
-                    for d in relations["no_damage_from"]  # type: ignore[index]
+                    for d in relations["no_damage_to"]  # type: ignore[index]
                 }
 
-                # Insert all 20 attacker types for this defender
-                for attacker_id in range(1, 21):
-                    if attacker_id in immune_to:
+                attacker_id = TYPE_MAP[type_name]
+                for defender_id in range(1, 19):
+                    if defender_id in no_to:
                         multiplier = 0.0
-                    elif attacker_id in weak_to:
+                    elif defender_id in double_to:
                         multiplier = 2.0
-                    elif attacker_id in resists:
+                    elif defender_id in half_to:
                         multiplier = 0.5
                     else:
                         multiplier = 1.0
@@ -528,18 +550,20 @@ class PokeAPIScraper:
                     total_inserted += 1
 
                 logger.info(
-                    "type_effectiveness_scraped type=%s weak_to=%d "
-                    "resists=%d immune_to=%d",
+                    "type_effectiveness_scraped type=%s double_to=%d "
+                    "half_to=%d no_to=%d",
                     type_name,
-                    len(weak_to),
-                    len(resists),
-                    len(immune_to),
+                    len(double_to),
+                    len(half_to),
+                    len(no_to),
                 )
                 self.rate_limiter.wait()
 
             except Exception as e:
                 logger.error(
-                    "type_effectiveness_error type=%s error=%s", type_name, str(e)
+                    "type_effectiveness_error type=%s error=%s",
+                    type_name,
+                    str(e),
                 )
                 continue
 

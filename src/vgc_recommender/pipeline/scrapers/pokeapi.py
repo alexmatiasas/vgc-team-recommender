@@ -537,7 +537,6 @@ class PokeAPIScraper:
                 logger.error(
                     "type_effectiveness_error type=%s error=%s", type_name, str(e)
                 )
-                conn.rollback()  # type: ignore[union-attr]
                 continue
 
         logger.info("type_effectiveness_scraped total_entries=%d", total_inserted)
@@ -547,6 +546,9 @@ class PokeAPIScraper:
 
         This replaces the broken insert that previously hardcoded category='status'.
         Also builds an internal name->ID cache for junction table inserts.
+
+        Uses savepoints so a single failed move insert doesn't roll back
+        the entire batch.
         """
         logger.info("scrape_moves_started")
         move_list = self._fetch_move_list()
@@ -585,17 +587,26 @@ class PokeAPIScraper:
                     continue
                 move_id = int(match.group(1))
 
-                self._insert_move(
-                    conn,
-                    move_id,
-                    move_name,
-                    type_id,
-                    category,
-                    base_power,
-                    accuracy,
-                    priority,
-                    pp,
-                )
+                with conn.cursor() as cur:  # type: ignore[union-attr]
+                    cur.execute("SAVEPOINT sp_move")  # type: ignore
+                try:
+                    self._insert_move(
+                        conn,
+                        move_id,
+                        move_name,
+                        type_id,
+                        category,
+                        base_power,
+                        accuracy,
+                        priority,
+                        pp,
+                    )
+                    with conn.cursor() as cur:  # type: ignore[union-attr]
+                        cur.execute("RELEASE SAVEPOINT sp_move")  # type: ignore
+                except Exception:
+                    with conn.cursor() as cur:  # type: ignore[union-attr]
+                        cur.execute("ROLLBACK TO SAVEPOINT sp_move")  # type: ignore
+                    raise
 
                 # Cache for junction table lookups later
                 self._move_name_to_id[move_name] = move_id
@@ -609,7 +620,6 @@ class PokeAPIScraper:
             except Exception as e:
                 logger.error("move_error name=%s error=%s", name, str(e))
                 errors += 1
-                conn.rollback()  # type: ignore[union-attr]
                 continue
 
         logger.info(
@@ -642,7 +652,17 @@ class PokeAPIScraper:
                     continue
                 ability_id = int(match.group(1))
 
-                self._insert_ability(conn, name, effect_text, api_id=ability_id)
+                with conn.cursor() as cur:  # type: ignore[union-attr]
+                    cur.execute("SAVEPOINT sp_ability")  # type: ignore
+                try:
+                    self._insert_ability(conn, name, effect_text, api_id=ability_id)
+                    with conn.cursor() as cur:  # type: ignore[union-attr]
+                        cur.execute("RELEASE SAVEPOINT sp_ability")  # type: ignore
+                except Exception:
+                    with conn.cursor() as cur:  # type: ignore[union-attr]
+                        cur.execute("ROLLBACK TO SAVEPOINT sp_ability")  # type: ignore
+                    raise
+
                 inserted += 1
 
                 if i % 50 == 0:
@@ -653,7 +673,6 @@ class PokeAPIScraper:
             except Exception as e:
                 logger.error("ability_error name=%s error=%s", name, str(e))
                 errors += 1
-                conn.rollback()  # type: ignore[union-attr]
                 continue
 
         logger.info(
@@ -678,14 +697,23 @@ class PokeAPIScraper:
                 item_name: str = details["name"]  # type: ignore[union-attr]
                 item_id: int = details["id"]  # type: ignore[union-attr]
 
-                self._insert_item(conn, item_id, item_name, category)
+                with conn.cursor() as cur:  # type: ignore[union-attr]
+                    cur.execute("SAVEPOINT sp_item")  # type: ignore
+                try:
+                    self._insert_item(conn, item_id, item_name, category)
+                    with conn.cursor() as cur:  # type: ignore[union-attr]
+                        cur.execute("RELEASE SAVEPOINT sp_item")  # type: ignore
+                except Exception:
+                    with conn.cursor() as cur:  # type: ignore[union-attr]
+                        cur.execute("ROLLBACK TO SAVEPOINT sp_item")  # type: ignore
+                    raise
+
                 inserted += 1
                 self.rate_limiter.wait()
 
             except Exception as e:
                 logger.error("item_error name=%s error=%s", pokeapi_name, str(e))
                 errors += 1
-                conn.rollback()  # type: ignore[union-attr]
                 continue
 
         logger.info(
@@ -731,12 +759,21 @@ class PokeAPIScraper:
                 abilities = self._extract_abilities(details)
                 move_names = self._extract_move_names(details)
 
-                self._insert_species(conn, pokemon)
-                self._insert_species_types(conn, pokemon.species_id, types)
-                self._insert_species_abilities(conn, pokemon.species_id, abilities)
-                self._insert_species_moves_from_names(
-                    conn, pokemon.species_id, move_names
-                )
+                with conn.cursor() as cur:  # type: ignore[union-attr]
+                    cur.execute("SAVEPOINT sp_pokemon")  # type: ignore
+                try:
+                    self._insert_species(conn, pokemon)
+                    self._insert_species_types(conn, pokemon.species_id, types)
+                    self._insert_species_abilities(conn, pokemon.species_id, abilities)
+                    self._insert_species_moves_from_names(
+                        conn, pokemon.species_id, move_names
+                    )
+                    with conn.cursor() as cur:  # type: ignore[union-attr]
+                        cur.execute("RELEASE SAVEPOINT sp_pokemon")  # type: ignore
+                except Exception:
+                    with conn.cursor() as cur:  # type: ignore[union-attr]
+                        cur.execute("ROLLBACK TO SAVEPOINT sp_pokemon")  # type: ignore
+                    raise
 
                 logger.info(
                     "pokemon_saved species_id=%d name=%s",
@@ -751,7 +788,6 @@ class PokeAPIScraper:
                     p.get("name", "?"),
                     str(e),
                 )
-                conn.rollback()  # type: ignore[union-attr]
                 continue
 
     def scrape_all(self) -> None:
@@ -765,14 +801,26 @@ class PokeAPIScraper:
         5. Items (dim_item)
         6. Pokemon species + junction tables (dim_pokemon_species, species_type,
            species_ability, species_move)
+
+        Each phase commits independently so a failure in a later phase
+        doesn't roll back earlier phases.
         """
         logger.info("pokeapi_scrape_started")
         with get_connection() as conn:
             self.scrape_types(conn)
+            conn.commit()  # type: ignore[union-attr]
+
             self.scrape_type_effectiveness(conn)
+            conn.commit()  # type: ignore[union-attr]
+
             self.scrape_moves(conn)
+            conn.commit()  # type: ignore[union-attr]
+
             self.scrape_abilities(conn)
+            conn.commit()  # type: ignore[union-attr]
+
             self.scrape_items(conn)
+            conn.commit()  # type: ignore[union-attr]
 
             # Clear junction tables before repopulating
             logger.info("clearing_junction_tables")
@@ -781,4 +829,5 @@ class PokeAPIScraper:
             conn.commit()  # type: ignore[union-attr]
 
             self.scrape_pokemon(conn)
+            conn.commit()  # type: ignore[union-attr]
         logger.info("pokeapi_scrape_completed")

@@ -20,9 +20,7 @@ COMPETITIVE_ITEMS: list[tuple[str, str | None]] = [
     ("haban-berry", "berry"),
     ("shuca-berry", "berry"),
     ("colbur-berry", "berry"),
-    ("occaberry", "berry"),
     ("roseli-berry", "berry"),
-    ("janberry", "berry"),
     # ── Berries — Healing ───────────────────────────────────────────────
     ("sitrus-berry", "berry"),
     ("figy-berry", "berry"),
@@ -39,7 +37,6 @@ COMPETITIVE_ITEMS: list[tuple[str, str | None]] = [
     ("pecha-berry", "berry"),
     ("aspear-berry", "berry"),
     ("persim-berry", "berry"),
-    ("lepa-berry", "berry"),
     # ── Offensive held items ────────────────────────────────────────────
     ("life-orb", "other"),
     ("expert-belt", "other"),
@@ -109,7 +106,6 @@ COMPETITIVE_ITEMS: list[tuple[str, str | None]] = [
     ("sharpedonite", "mega_stone"),
     ("banettite", "mega_stone"),
     ("lopunnite", "mega_stone"),
-    ("sableyenite", "mega_stone"),
     ("diancite", "mega_stone"),
     ("audinite", "mega_stone"),
     ("beedrillite", "mega_stone"),

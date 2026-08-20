@@ -7,7 +7,10 @@ authors = [
     { name = "Alejandro Matías Astorga", email = "alejandromatiasastorga@gmail.com" }
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "requests>=2.31.0",
+    "psycopg2-binary>=2.9.9",
+]
 
 [project.optional-dependencies]
 dev = [

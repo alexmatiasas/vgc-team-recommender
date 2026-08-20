@@ -7,7 +7,12 @@ authors = [
     { name = "Alejandro Matías Astorga", email = "alejandromatiasastorga@gmail.com" }
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "requests>=2.31.0",
+    "psycopg2-binary>=2.9.9",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+]
 
 [project.optional-dependencies]
 dev = [
@@ -16,6 +21,8 @@ dev = [
     "pandera>=0.25.0",
     "pytest>=8.0.0",
     "pytest-cov>=6.0.0",
+    "pytest-mock>=3.14.0",
+    "responses>=0.25.0",
 ]
 
 [project.scripts]
@@ -53,6 +60,10 @@ select = [
 ignore = [
     "PLR0913",  # too many arguments — acceptable in data pipelines
     "PLR0912",  # too many branches — acceptable in complex transforms
+    "PLR2004",  # magic values in comparisons — acceptable in tests
+    "PLC0415",  # import not at top-level — needed for test isolation
+    "TCH",      # type-checking imports — not worth the complexity
+    "TC003",    # move stdlib import to type-checking block
 ]
 
 [tool.ruff.lint.isort]

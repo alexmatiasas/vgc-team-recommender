@@ -1,0 +1,22 @@
+-- Seed data for VGC Team Recommender
+-- Basic type chart (18 types)
+
+INSERT INTO dim_type (type_id, name) VALUES
+    (1, 'Normal'),
+    (2, 'Fire'),
+    (3, 'Water'),
+    (4, 'Electric'),
+    (5, 'Grass'),
+    (6, 'Ice'),
+    (7, 'Fighting'),
+    (8, 'Poison'),
+    (9, 'Ground'),
+    (10, 'Flying'),
+    (11, 'Psychic'),
+    (12, 'Bug'),
+    (13, 'Rock'),
+    (14, 'Ghost'),
+    (15, 'Dragon'),
+    (16, 'Dark'),
+    (17, 'Steel'),
+    (18, 'Fairy');

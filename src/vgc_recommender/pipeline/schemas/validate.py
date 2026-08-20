@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import logging
 import math
 from datetime import date
 
@@ -13,9 +12,10 @@ import pandas as pd
 import pandera.pandas as pa
 import psycopg2
 
+from vgc_recommender.pipeline.config.logging import get_logger
 from vgc_recommender.pipeline.schemas.dimensions import DIMENSION_SCHEMAS
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 def _read_table(conn: psycopg2.extensions.connection, table: str) -> pd.DataFrame:

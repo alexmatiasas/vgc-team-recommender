@@ -49,9 +49,6 @@ TYPE_MAP: dict[str, int] = {
     "unknown": 20,
 }
 
-# Reverse map: PokeAPI type name -> our type_id (for type effectiveness scraper)
-REVERSE_TYPE_MAP: dict[str, int] = {v: k for k, v in TYPE_MAP.items()}  # type:  ignore
-
 # Damage class map: PokeAPI damage_class.name -> our category enum
 DAMAGE_CLASS_MAP: dict[str, str] = {
     "physical": "physical",
@@ -461,15 +458,24 @@ class PokeAPIScraper:
     # ═══════════════════════════════════════════════════════════════════
 
     def scrape_types(self, conn: object) -> None:
-        """Scrape all Pokemon types from PokeAPI."""
+        """Scrape all Pokemon types from PokeAPI.
+
+        Uses TYPE_MAP to assign correct IDs regardless of API response order.
+        """
         logger.info("scraping_types")
         types = self._fetch_type_list()
-        for i, t in enumerate(types, 1):
-            name: str = t["name"].title()  # capitalize consistently
-            self._insert_type(conn, i, name)
-            logger.info("type_inserted type_id=%d name=%s", i, name)
+        inserted = 0
+        for t in types:
+            name: str = t["name"].title()
+            type_id = TYPE_MAP.get(name.lower(), 0)
+            if not type_id:
+                logger.warning("unknown_type name=%s", name)
+                continue
+            self._insert_type(conn, type_id, name)
+            logger.info("type_inserted type_id=%d name=%s", type_id, name)
+            inserted += 1
             self.rate_limiter.wait()
-        logger.info("types_scraped count=%d", len(types))
+        logger.info("types_scraped count=%d", inserted)
 
     def scrape_type_effectiveness(self, conn: object) -> None:
         """Scrape the full type effectiveness chart from PokeAPI.

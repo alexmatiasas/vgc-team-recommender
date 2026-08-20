@@ -13,6 +13,8 @@ Usage:
     scraper.scrape_all()
 """
 
+import re
+
 from vgc_recommender.pipeline.config.logging import get_logger
 from vgc_recommender.pipeline.config.settings import settings
 from vgc_recommender.pipeline.models.dimensions import DimPokemonSpecies
@@ -52,9 +54,9 @@ SQL_INSERT_TYPE = (
 )
 SQL_INSERT_SPECIES = (
     "INSERT INTO dim_pokemon_species "
-    "(species_id, name, base_hp, base_atk, base_def, "
+    "(species_id, name, base_species_id, base_hp, base_atk, base_def, "
     "base_spatk, base_spdef, base_spe) "
-    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
     "ON CONFLICT (species_id) DO NOTHING"
 )
 SQL_INSERT_SPECIES_TYPE = (
@@ -134,9 +136,20 @@ class PokeAPIScraper:
         name: str = details["name"]  # type: ignore[union-attr]
         pokemon_id: int = details["id"]  # type: ignore[union-attr]
 
+        # Extract base_species_id from species.url
+        # e.g. /pokemon-species/479/ -> 479 (base Rotom)
+        base_species_id: int | None = None
+        species_url: str = details["species"]["url"]  # type: ignore[index, union-attr]
+        match = re.search(r"/pokemon-species/(\d+)/", species_url)  # type: ignore
+        if match:
+            candidate = int(match.group(1))
+            if candidate != pokemon_id:
+                base_species_id = candidate
+
         return DimPokemonSpecies(
             species_id=pokemon_id,
             name=name.replace("-", " ").title(),
+            base_species_id=base_species_id,
             base_hp=stats["hp"],
             base_atk=stats["attack"],
             base_def=stats["defense"],
@@ -188,6 +201,7 @@ class PokeAPIScraper:
                 (
                     pokemon.species_id,
                     pokemon.name,
+                    pokemon.base_species_id,
                     pokemon.base_hp,
                     pokemon.base_atk,
                     pokemon.base_def,

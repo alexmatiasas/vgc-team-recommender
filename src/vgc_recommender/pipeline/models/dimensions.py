@@ -35,6 +35,11 @@ class DimPokemonSpecies(BaseModel):
     name: str = Field(
         ..., min_length=1, description="Species name (e.g., 'Pikachu', 'Rotom-Wash')"
     )
+    base_species_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="Base species ID (NULL if this IS the base form)",
+    )
     base_hp: int = Field(..., ge=1, le=255)
     base_atk: int = Field(..., ge=1, le=255)
     base_def: int = Field(..., ge=1, le=255)

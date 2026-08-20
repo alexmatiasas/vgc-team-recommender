@@ -56,7 +56,7 @@ class SpeciesAbility(BaseModel):
 
     species_id: int = Field(..., ge=1)
     ability_id: int = Field(..., ge=1)
-    slot: str = Field(..., pattern=r"^(1|2|hidden)$")
+    slot: str = Field(..., pattern=r"^(slot_1|slot_2|hidden)$")
 
 
 class SpeciesMove(BaseModel):

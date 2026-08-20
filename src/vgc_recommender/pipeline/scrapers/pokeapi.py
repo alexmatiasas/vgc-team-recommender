@@ -62,7 +62,9 @@ SQL_INSERT_SPECIES_TYPE = (
     "VALUES (%s, %s, %s) ON CONFLICT DO NOTHING"
 )
 SQL_SELECT_ABILITY = "SELECT ability_id FROM dim_ability WHERE name = %s"
-SQL_SELECT_MAX_ABILITY = "SELECT COALESCE(MAX(ability_id), 0) + 1 FROM dim_ability"
+SQL_SELECT_MAX_ABILITY = (
+    "SELECT COALESCE(MAX(ability_id), 0) + 1 AS next_id FROM dim_ability"
+)
 SQL_INSERT_ABILITY = (
     "INSERT INTO dim_ability (ability_id, name) "
     "VALUES (%s, %s) ON CONFLICT DO NOTHING RETURNING ability_id"
@@ -72,7 +74,7 @@ SQL_INSERT_SPECIES_ABILITY = (
     "VALUES (%s, %s, %s) ON CONFLICT DO NOTHING"
 )
 SQL_SELECT_MOVE = "SELECT move_id FROM dim_move WHERE name = %s"
-SQL_SELECT_MAX_MOVE = "SELECT COALESCE(MAX(move_id), 0) + 1 FROM dim_move"
+SQL_SELECT_MAX_MOVE = "SELECT COALESCE(MAX(move_id), 0) + 1 AS next_id FROM dim_move"
 SQL_INSERT_MOVE = (
     "INSERT INTO dim_move (move_id, name, category) "
     "VALUES (%s, %s, 'status') ON CONFLICT DO NOTHING RETURNING move_id"
@@ -215,7 +217,7 @@ class PokeAPIScraper:
                 return row["ability_id"]  # type: ignore[return-value]
 
             cur.execute(SQL_SELECT_MAX_ABILITY)  # type: ignore
-            new_id: int = cur.fetchone()["coalesce"]  # type: ignore[union-attr]
+            new_id: int = cur.fetchone()["next_id"]  # type: ignore[union-attr]
             cur.execute(SQL_INSERT_ABILITY, (new_id, name))  # type: ignore
             result = cur.fetchone()  # type: ignore
             return result["ability_id"] if result else new_id  # type: ignore[return-value]
@@ -229,7 +231,7 @@ class PokeAPIScraper:
         """Insert species-ability relationships."""
         for name, is_hidden in abilities:
             ability_id = self._insert_ability(conn, name)
-            slot = "hidden" if is_hidden else "1"
+            slot = "hidden" if is_hidden else "slot_1"
             with conn.cursor() as cur:  # type: ignore[union-attr]
                 cur.execute(  # type: ignore
                     SQL_INSERT_SPECIES_ABILITY,
@@ -245,7 +247,7 @@ class PokeAPIScraper:
                 return row["move_id"]  # type: ignore[return-value]
 
             cur.execute(SQL_SELECT_MAX_MOVE)  # type: ignore
-            new_id: int = cur.fetchone()["coalesce"]  # type: ignore[union-attr]
+            new_id: int = cur.fetchone()["next_id"]  # type: ignore[union-attr]
             cur.execute(SQL_INSERT_MOVE, (new_id, name))  # type: ignore
             result = cur.fetchone()  # type: ignore
             return result["move_id"] if result else new_id  # type: ignore[return-value]
@@ -313,6 +315,7 @@ class PokeAPIScraper:
                     p.get("name", "?"),
                     str(e),
                 )
+                conn.rollback()  # type: ignore[union-attr]
                 continue
 
     def scrape_all(self) -> None:

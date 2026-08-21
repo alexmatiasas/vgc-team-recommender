@@ -4,11 +4,25 @@ These require a running Postgres with data. Mark as integration.
 Tests use legal species (165 in Regulation M-B), not all 1351.
 """
 
+from typing import TypedDict, cast
+
 import pytest
 
 from vgc_recommender.pipeline.utils.db import get_connection
 
 LEGAL_FORMAT_ID = 1
+
+
+class _CountRow(TypedDict):
+    count: int
+
+
+class _SynergyRow(TypedDict):
+    synergy_score: float
+
+
+class _ScoreRow(TypedDict):
+    score: float
 
 
 @pytest.mark.integration
@@ -25,9 +39,9 @@ class TestCompositeScore:
                 ")",
                 (LEGAL_FORMAT_ID,),
             )
-            legal_count = cur.fetchone()["count"]
+            legal_count = cast(_CountRow, cur.fetchone())["count"]
             cur.execute("SELECT count(*) FROM gold_composite_score")
-            gold_count = cur.fetchone()["count"]
+            gold_count = cast(_CountRow, cur.fetchone())["count"]
         assert gold_count == legal_count
 
     def test_all_scores_in_range(self) -> None:
@@ -36,7 +50,7 @@ class TestCompositeScore:
                 "SELECT count(*) FROM gold_composite_score "
                 "WHERE composite_score < 0 OR composite_score > 1"
             )
-            bad = cur.fetchone()["count"]
+            bad = cast(_CountRow, cur.fetchone())["count"]
         assert bad == 0
 
     def test_no_banned_species_in_gold(self) -> None:
@@ -49,13 +63,13 @@ class TestCompositeScore:
                 ")",
                 (LEGAL_FORMAT_ID,),
             )
-            bad = cur.fetchone()["count"]
+            bad = cast(_CountRow, cur.fetchone())["count"]
         assert bad == 0
 
     def test_format_id_present(self) -> None:
         with get_connection() as conn, conn.cursor() as cur:
             cur.execute("SELECT count(*) FROM gold_composite_score WHERE format_id = 1")
-            count = cur.fetchone()["count"]
+            count = cast(_CountRow, cur.fetchone())["count"]
         assert count > 0
 
 
@@ -69,7 +83,7 @@ class TestSynergyMatrix:
                 "SELECT count(*) FROM gold_synergy_matrix "
                 "WHERE species_a_id = species_b_id"
             )
-            bad = cur.fetchone()["count"]
+            bad = cast(_CountRow, cur.fetchone())["count"]
         assert bad == 0
 
     def test_all_scores_in_range(self) -> None:
@@ -78,7 +92,7 @@ class TestSynergyMatrix:
                 "SELECT count(*) FROM gold_synergy_matrix "
                 "WHERE synergy_score < -1 OR synergy_score > 1"
             )
-            bad = cur.fetchone()["count"]
+            bad = cast(_CountRow, cur.fetchone())["count"]
         assert bad == 0
 
     def test_reasonable_pair_count(self) -> None:
@@ -92,9 +106,9 @@ class TestSynergyMatrix:
                 ")",
                 (LEGAL_FORMAT_ID,),
             )
-            n = cur.fetchone()["count"]
+            n = cast(_CountRow, cur.fetchone())["count"]
             cur.execute("SELECT count(*) FROM gold_synergy_matrix")
-            pairs = cur.fetchone()["count"]
+            pairs = cast(_CountRow, cur.fetchone())["count"]
         expected = n * (n - 1) // 2
         assert pairs == expected
 
@@ -111,7 +125,7 @@ class TestSynergyMatrix:
             )
             row = cur.fetchone()
         assert row is not None
-        assert row["synergy_score"] > 0
+        assert cast(_SynergyRow, row)["synergy_score"] > 0
 
 
 @pytest.mark.integration
@@ -121,7 +135,7 @@ class TestRoleVectors:
     def test_all_legal_species_have_roles(self) -> None:
         with get_connection() as conn, conn.cursor() as cur:
             cur.execute("SELECT count(DISTINCT species_id) FROM gold_role_vector")
-            distinct = cur.fetchone()["count"]
+            distinct = cast(_CountRow, cur.fetchone())["count"]
             cur.execute(
                 "SELECT count(*) FROM dim_pokemon_species "
                 "WHERE species_id NOT IN ("
@@ -130,7 +144,7 @@ class TestRoleVectors:
                 ")",
                 (LEGAL_FORMAT_ID,),
             )
-            total = cur.fetchone()["count"]
+            total = cast(_CountRow, cur.fetchone())["count"]
         assert distinct == total
 
     def test_six_roles_per_species(self) -> None:
@@ -148,7 +162,7 @@ class TestRoleVectors:
             cur.execute(
                 "SELECT count(*) FROM gold_role_vector WHERE score < 0 OR score > 100"
             )
-            bad = cur.fetchone()["count"]
+            bad = cast(_CountRow, cur.fetchone())["count"]
         assert bad == 0
 
     def test_top_physical_attacker_is_legal(self) -> None:
@@ -162,4 +176,4 @@ class TestRoleVectors:
             )
             row = cur.fetchone()
         assert row is not None
-        assert row["score"] == 100.0
+        assert cast(_ScoreRow, row)["score"] == 100.0

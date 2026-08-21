@@ -3,12 +3,12 @@
 import pytest
 
 from vgc_recommender.pipeline.gold.compute import (
-    _role_fast_support,
-    _role_mixed_tank,
-    _role_physical_attacker,
-    _role_physical_wall,
-    _role_special_attacker,
-    _role_special_wall,
+    role_fast_support,
+    role_mixed_tank,
+    role_physical_attacker,
+    role_physical_wall,
+    role_special_attacker,
+    role_special_wall,
 )
 
 
@@ -17,33 +17,33 @@ class TestRoleFunctions:
 
     def test_physical_attacker(self) -> None:
         row = {"base_atk": 150, "base_spe": 120}
-        assert _role_physical_attacker(row) == 270.0
+        assert role_physical_attacker(row) == 270.0  # type: ignore[reportArgumentType]
 
     def test_special_attacker(self) -> None:
         row = {"base_spatk": 150, "base_spe": 120}
-        assert _role_special_attacker(row) == 270.0
+        assert role_special_attacker(row) == 270.0  # type: ignore[reportArgumentType]
 
     def test_physical_wall(self) -> None:
         row = {"base_hp": 200, "base_def": 150}
-        assert _role_physical_wall(row) == 350.0
+        assert role_physical_wall(row) == 350.0  # type: ignore[reportArgumentType]
 
     def test_special_wall(self) -> None:
         row = {"base_hp": 200, "base_spdef": 150}
-        assert _role_special_wall(row) == 350.0
+        assert role_special_wall(row) == 350.0  # type: ignore[reportArgumentType]
 
     def test_mixed_tank(self) -> None:
         row = {"base_hp": 100, "base_def": 100, "base_spdef": 100}
-        assert _role_mixed_tank(row) == 300.0
+        assert role_mixed_tank(row) == 300.0  # type: ignore[reportArgumentType]
 
     def test_fast_support(self) -> None:
         row = {"base_spe": 150, "base_hp": 100}
         # 150 + (100 // 2) = 150 + 50 = 200
-        assert _role_fast_support(row) == 200.0
+        assert role_fast_support(row) == 200.0  # type: ignore[reportArgumentType]
 
     def test_fast_support_odd_hp(self) -> None:
         row = {"base_spe": 100, "base_hp": 99}
         # 100 + (99 // 2) = 100 + 49 = 149
-        assert _role_fast_support(row) == 149.0
+        assert role_fast_support(row) == 149.0  # type: ignore[reportArgumentType]
 
 
 class TestSynergyLogic:

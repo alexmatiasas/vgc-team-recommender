@@ -65,5 +65,35 @@ class Settings(BaseSettings):
     # ── Logging ────────────────────────────────────────────────────────
     log_level: str = Field(default="INFO")
 
+    # ── Gold layer ────────────────────────────────────────────────────
+    gold_default_format_id: int = Field(default=1)
+    gold_composite_stat_weight: float = Field(default=0.40)
+    gold_composite_type_weight: float = Field(default=0.30)
+    gold_composite_movepool_weight: float = Field(default=0.30)
+
+    # ── Clustering ────────────────────────────────────────────────────
+    clustering_k_values: str = Field(default="6,8")
+    clustering_dbscan_eps: str = Field(default="0.5,0.8,1.0")
+    clustering_dbscan_min_samples: int = Field(default=3)
+    clustering_random_state: int = Field(default=42)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def clustering_k_values_list(self) -> list[int]:
+        return [int(x.strip()) for x in self.clustering_k_values.split(",")]
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def clustering_dbscan_eps_list(self) -> list[float]:
+        return [float(x.strip()) for x in self.clustering_dbscan_eps.split(",")]
+
+    # ── MLflow / DagsHub ──────────────────────────────────────────────
+    mlflow_tracking_uri: str = Field(
+        default="https://dagshub.com/alexmatiasas/vgc-team-recommender.mlflow"
+    )
+    mlflow_experiment_name: str = Field(default="role_clustering")
+    dagshub_repo_owner: str = Field(default="alexmatiasas")
+    dagshub_repo_name: str = Field(default="vgc-team-recommender")
+
 
 settings = Settings()

@@ -223,6 +223,7 @@ lefthook-local.yml
 
 # Database
 db/data/
+mlflow.db
 
 # vscode settinga
 .vscode/

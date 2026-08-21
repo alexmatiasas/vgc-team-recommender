@@ -1,7 +1,9 @@
-"""Gold layer — heuristic calculations using base stats and type coverage.
+"""Gold layer — heuristic calculations for Regulation M-B.
 
-These are Phase 1 approximations. Real composite score and synergy will use
-Pikalytics usage data and tournament results (Phase 2).
+Computes composite scores, synergy matrices, and role vectors for
+the 165 legal Pokémon in the current format.
+
+Phase 1 approximations. Real scores will use Pikalytics usage data (Phase 2).
 """
 
 from __future__ import annotations
@@ -21,9 +23,14 @@ logger = get_logger(__name__)
 # ═══════════════════════════════════════════════════════════════════════
 
 
-class _BstRow(TypedDict):
+class _SpeciesRow(TypedDict):
     species_id: int
-    bst: int
+    base_hp: int
+    base_atk: int
+    base_def: int
+    base_spatk: int
+    base_spdef: int
+    base_spe: int
 
 
 class _SpeciesTypeRow(TypedDict):
@@ -36,19 +43,22 @@ class _WeaknessRow(TypedDict):
     attacking_type_id: int
 
 
-class _RoleRow(TypedDict):
+class _MovepoolRow(TypedDict):
     species_id: int
-    base_hp: int
-    base_atk: int
-    base_def: int
-    base_spatk: int
-    base_spdef: int
-    base_spe: int
+    type_id: int
+    category: str
 
 
 # ═══════════════════════════════════════════════════════════════════════
 # SQL constants
 # ═══════════════════════════════════════════════════════════════════════
+
+SQL_LEGAL_SPECIES = """
+    SELECT species_id FROM dim_pokemon_species
+    WHERE species_id NOT IN (
+        SELECT species_id FROM dim_format_banned_species WHERE format_id = %s
+    )
+"""
 
 SQLUPSERT_COMPOSITE = """
     INSERT INTO gold_composite_score
@@ -75,79 +85,115 @@ SQLUPSERT_ROLE = """
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# Composite score — normalized BST (0-1)
+# Helpers
+# ═══════════════════════════════════════════════════════════════════════
+
+
+def get_legal_species_ids(
+    conn: psycopg2.extensions.connection, format_id: int = 1
+) -> set[int]:
+    """Return set of legal species IDs for the given format."""
+    with conn.cursor() as cur:
+        cur.execute(SQL_LEGAL_SPECIES, (format_id,))
+        return {cast(_SpeciesRow, row)["species_id"] for row in cur.fetchall()}
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Composite score — BST + type quality + movepool quality
 # ═══════════════════════════════════════════════════════════════════════
 
 
 def compute_composite_score(conn: psycopg2.extensions.connection) -> int:
-    """Compute composite_score for all species based on Base Stat Total.
+    """Compute composite_score for legal species.
 
-    Normalizes BST to 0-1 range. Max possible BST = 255*6 = 1530,
-    but real max is ~1000 (e.g. Arceus). We use a dynamic max from the data.
+    Formula: 0.40 * stat_power + 0.30 * type_quality + 0.30 * movepool_quality
+
+    - stat_power: BST normalized to max (0-1)
+    - type_quality: offensive (types hit SE / 18) + defensive (1 - types hit SE / 18)
+    - movepool_quality: diversity of move types and categories
     """
     logger.info("computing_composite_score")
     today = date.today().isoformat()
+    legal_ids = get_legal_species_ids(conn)
 
+    if not legal_ids:
+        logger.warning("composite_score_no_legal_species")
+        return 0
+
+    # Fetch stats for legal species
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT species_id, "
-            "(base_hp + base_atk + base_def + base_spatk + base_spdef + base_spe) "
-            "AS bst FROM dim_pokemon_species"
+            "SELECT species_id, base_hp, base_atk, base_def, "
+            "base_spatk, base_spdef, base_spe "
+            "FROM dim_pokemon_species "
+            "WHERE species_id = ANY(%s)",
+            (list(legal_ids),),
         )
         raw_rows = cur.fetchall()
 
     if not raw_rows:
-        logger.warning("composite_score_no_species")
         return 0
 
-    rows = cast(list[_BstRow], raw_rows)
-    max_bst = max(r["bst"] for r in rows)
+    rows = cast(list[_SpeciesRow], raw_rows)
+    max_bst = max(
+        r["base_hp"]
+        + r["base_atk"]
+        + r["base_def"]
+        + r["base_spatk"]
+        + r["base_spdef"]
+        + r["base_spe"]
+        for r in rows
+    )
     if max_bst == 0:
         return 0
+
+    # Fetch type effectiveness map
+    weaknesses = get_weaknesses(conn)
+
+    # Fetch species types
+    species_types = get_species_types(conn)
+
+    # Fetch movepool data: for each legal species, get move types and categories
+    movepool = _get_movepool_features(conn, legal_ids)
+
+    # Compute type quality for each species
+    type_quality = _compute_type_quality(rows, species_types, weaknesses)
+
+    # Compute movepool quality for each species
+    movepool_quality = _compute_movepool_quality(rows, movepool)
 
     inserted = 0
     with conn.cursor() as cur:
         for row in rows:
-            score = round(row["bst"] / max_bst, 3)
+            sid = row["species_id"]
+            bst = (
+                row["base_hp"]
+                + row["base_atk"]
+                + row["base_def"]
+                + row["base_spatk"]
+                + row["base_spdef"]
+                + row["base_spe"]
+            )
+            stat_power = bst / max_bst
+            tq = type_quality.get(sid, 0.0)
+            mq = movepool_quality.get(sid, 0.0)
+
+            score = round(0.40 * stat_power + 0.30 * tq + 0.30 * mq, 3)
             cur.execute(
                 SQLUPSERT_COMPOSITE,
-                (row["species_id"], 1, 0, today, score),
-                # format_id=1, region_id=0 (global)
+                (sid, 1, 0, today, score),
             )
             inserted += 1
 
     conn.commit()
-    logger.info("composite_score_computed species=%d max_bst=%d", inserted, max_bst)
+    logger.info("composite_score_computed species=%d", inserted)
     return inserted
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# Synergy matrix — type coverage complementarity
-# ═══════════════════════════════════════════════════════════════════════
-
-
-def _get_species_types(
-    conn: psycopg2.extensions.connection,
-) -> dict[int, list[int]]:
-    """Get types for each species: {species_id: [type_id, ...]}"""
-    with conn.cursor() as cur:
-        cur.execute("SELECT species_id, type_id FROM species_type")
-        raw_rows = cur.fetchall()
-
-    result: dict[int, list[int]] = {}
-    for row in raw_rows:
-        r = cast(_SpeciesTypeRow, row)
-        result.setdefault(r["species_id"], []).append(r["type_id"])
-    return result
-
-
-def _get_weaknesses(
+def get_weaknesses(
     conn: psycopg2.extensions.connection,
 ) -> dict[int, set[int]]:
-    """For each defending type, get attacking types that are super effective.
-
-    Returns: {defending_type_id: {attacking_type_ids...}}
-    """
+    """For each defending type, get attacking types that are super effective."""
     with conn.cursor() as cur:
         cur.execute(
             "SELECT defending_type_id, attacking_type_id "
@@ -162,38 +208,162 @@ def _get_weaknesses(
     return result
 
 
-def compute_synergy_matrix(conn: psycopg2.extensions.connection) -> int:
-    """Compute synergy between all species pairs based on type coverage.
+def get_species_types(
+    conn: psycopg2.extensions.connection,
+) -> dict[int, list[int]]:
+    """Get types for each species: {species_id: [type_id, ...]}"""
+    with conn.cursor() as cur:
+        cur.execute("SELECT species_id, type_id FROM species_type")
+        raw_rows = cur.fetchall()
 
-    Score: -1 (terrible) to 1 (great).
-    Positive = B covers A's weaknesses AND A covers B's weaknesses.
-    Negative = both share weaknesses (easy to counter).
+    result: dict[int, list[int]] = {}
+    for row in raw_rows:
+        r = cast(_SpeciesTypeRow, row)
+        result.setdefault(r["species_id"], []).append(r["type_id"])
+    return result
+
+
+def _get_movepool_features(
+    conn: psycopg2.extensions.connection, legal_ids: set[int]
+) -> dict[int, dict[str, Any]]:
+    """Get movepool features for each legal species.
+
+    Returns: {species_id: {types: set, categories: set, count: int}}
     """
-    logger.info("computing_synergy_matrix")
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT sm.species_id, m.type_id, m.category "
+            "FROM species_move sm "
+            "JOIN dim_move m ON m.move_id = sm.move_id "
+            "WHERE sm.species_id = ANY(%s)",
+            (list(legal_ids),),
+        )
+        raw_rows = cur.fetchall()
 
-    species_types = _get_species_types(conn)
-    weaknesses = _get_weaknesses(conn)
+    result: dict[int, dict[str, Any]] = {}
+    for row in raw_rows:
+        r = cast(_MovepoolRow, row)
+        sid = r["species_id"]
+        if sid not in result:
+            result[sid] = {"types": set(), "categories": set(), "count": 0}
+        result[sid]["types"].add(r["type_id"])
+        result[sid]["categories"].add(r["category"])
+        result[sid]["count"] += 1
+    return result
 
-    # Build reverse map: for each type, what types are weak to it
-    # {attacking_type_id: {defending_type_ids...}}
+
+def _compute_type_quality(
+    rows: list[_SpeciesRow],
+    species_types: dict[int, list[int]],
+    weaknesses: dict[int, set[int]],
+) -> dict[int, float]:
+    """Compute type quality score (0-1) for each species.
+
+    Offensive: types_hit_se / 18 (how many types can it hit SE)
+    Defensive: 1 - (types_hitting_se / 18) (fewer weaknesses = better)
+    Combined: 0.5 * offensive + 0.5 * defensive
+    """
+    # Build reverse map: for each type, what types does it hit SE
     super_effective_vs: dict[int, set[int]] = {}
     for def_type, atk_types in weaknesses.items():
         for atk_type in atk_types:
             super_effective_vs.setdefault(atk_type, set()).add(def_type)
 
-    species_ids = sorted(species_types.keys())
+    result: dict[int, float] = {}
+    for row in rows:
+        sid = row["species_id"]
+        types = set(species_types.get(sid, []))
+
+        # Offensive: how many types can this species hit SE?
+        offensive_types: set[int] = set()
+        for t in types:
+            offensive_types |= super_effective_vs.get(t, set())
+        offensive = len(offensive_types) / 18
+
+        # Defensive: how many types hit this species SE?
+        defensive_weak: set[int] = set()
+        for t in types:
+            defensive_weak |= weaknesses.get(t, set())
+        defensive = 1 - (len(defensive_weak) / 18)
+
+        result[sid] = round(0.5 * offensive + 0.5 * defensive, 3)
+    return result
+
+
+def _compute_movepool_quality(
+    rows: list[_SpeciesRow],
+    movepool: dict[int, dict[str, Any]],
+) -> dict[int, float]:
+    """Compute movepool quality score (0-1) for each species.
+
+    Factors: move count, type diversity, category diversity.
+    Normalized against max across all species.
+    """
+    if not movepool:
+        return {row["species_id"]: 0.0 for row in rows}
+
+    max_count = max(m["count"] for m in movepool.values())
+    max_types = max(len(m["types"]) for m in movepool.values())
+    max_categories = max(len(m["categories"]) for m in movepool.values())
+
+    if max_count == 0:
+        return {row["species_id"]: 0.0 for row in rows}
+
+    result: dict[int, float] = {}
+    for row in rows:
+        sid = row["species_id"]
+        m = movepool.get(sid, {"types": set(), "categories": set(), "count": 0})
+
+        count_score = m["count"] / max_count if max_count > 0 else 0
+        type_score = len(m["types"]) / max_types if max_types > 0 else 0
+        cat_score = len(m["categories"]) / max_categories if max_categories > 0 else 0
+
+        result[sid] = round(0.4 * count_score + 0.3 * type_score + 0.3 * cat_score, 3)
+    return result
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Synergy matrix — type coverage complementarity (legal species only)
+# ═══════════════════════════════════════════════════════════════════════
+
+
+def compute_synergy_matrix(conn: psycopg2.extensions.connection) -> int:
+    """Compute synergy between all legal species pairs based on type coverage.
+
+    Score: -1 (terrible) to 1 (great).
+    """
+    logger.info("computing_synergy_matrix")
+    legal_ids = get_legal_species_ids(conn)
+
+    if not legal_ids:
+        return 0
+
+    species_types = get_species_types(conn)
+    weaknesses = get_weaknesses(conn)
+
+    # Filter to legal species only
+    legal_types = {
+        sid: types for sid, types in species_types.items() if sid in legal_ids
+    }
+
+    # Build reverse map
+    super_effective_vs: dict[int, set[int]] = {}
+    for def_type, atk_types in weaknesses.items():
+        for atk_type in atk_types:
+            super_effective_vs.setdefault(atk_type, set()).add(def_type)
+
+    species_ids = sorted(legal_types.keys())
     inserted = 0
 
     with conn.cursor() as cur:
         for i, sid_a in enumerate(species_ids):
-            types_a = set(species_types[sid_a])
-            # What types hit A super effectively
+            types_a = set(legal_types[sid_a])
             weaknesses_a: set[int] = set()
             for t in types_a:
                 weaknesses_a |= super_effective_vs.get(t, set())
 
             for sid_b in species_ids[i + 1 :]:
-                types_b = set(species_types[sid_b])
+                types_b = set(legal_types[sid_b])
                 weaknesses_b: set[int] = set()
                 for t in types_b:
                     weaknesses_b |= super_effective_vs.get(t, set())
@@ -214,7 +384,7 @@ def compute_synergy_matrix(conn: psycopg2.extensions.connection) -> int:
 
                 cur.execute(
                     SQLUPSERT_SYNERGY,
-                    (sid_a, sid_b, 1, synergy),  # format_id=1
+                    (sid_a, sid_b, 1, synergy),
                 )
                 inserted += 1
 
@@ -228,27 +398,27 @@ def compute_synergy_matrix(conn: psycopg2.extensions.connection) -> int:
 # ═══════════════════════════════════════════════════════════════════════
 
 
-def _role_physical_attacker(s: _RoleRow) -> float:
+def _role_physical_attacker(s: _SpeciesRow) -> float:
     return float(s["base_atk"] + s["base_spe"])
 
 
-def _role_special_attacker(s: _RoleRow) -> float:
+def _role_special_attacker(s: _SpeciesRow) -> float:
     return float(s["base_spatk"] + s["base_spe"])
 
 
-def _role_physical_wall(s: _RoleRow) -> float:
+def _role_physical_wall(s: _SpeciesRow) -> float:
     return float(s["base_hp"] + s["base_def"])
 
 
-def _role_special_wall(s: _RoleRow) -> float:
+def _role_special_wall(s: _SpeciesRow) -> float:
     return float(s["base_hp"] + s["base_spdef"])
 
 
-def _role_mixed_tank(s: _RoleRow) -> float:
+def _role_mixed_tank(s: _SpeciesRow) -> float:
     return float(s["base_hp"] + s["base_def"] + s["base_spdef"])
 
 
-def _role_fast_support(s: _RoleRow) -> float:
+def _role_fast_support(s: _SpeciesRow) -> float:
     return float(s["base_spe"] + (s["base_hp"] // 2))
 
 
@@ -263,27 +433,28 @@ ROLE_TEMPLATES: dict[str, Any] = {
 
 
 def compute_role_vectors(conn: psycopg2.extensions.connection) -> int:
-    """Assign role scores to each species based on stat distribution.
-
-    Each species gets a score (0-100) for each role template.
-    Score is the percentile of that stat combination relative to all species.
-    """
+    """Assign role scores to each legal species based on stat distribution."""
     logger.info("computing_role_vectors")
+    legal_ids = get_legal_species_ids(conn)
+
+    if not legal_ids:
+        return 0
 
     with conn.cursor() as cur:
         cur.execute(
             "SELECT species_id, base_hp, base_atk, base_def, "
             "base_spatk, base_spdef, base_spe "
-            "FROM dim_pokemon_species"
+            "FROM dim_pokemon_species "
+            "WHERE species_id = ANY(%s)",
+            (list(legal_ids),),
         )
         raw_rows = cur.fetchall()
 
     if not raw_rows:
         return 0
 
-    rows = cast(list[_RoleRow], raw_rows)
+    rows = cast(list[_SpeciesRow], raw_rows)
 
-    # Compute raw scores for each role
     role_raw: dict[str, list[tuple[int, float]]] = {}
     for role_name, fn in ROLE_TEMPLATES.items():
         scores = [(r["species_id"], fn(r)) for r in rows]

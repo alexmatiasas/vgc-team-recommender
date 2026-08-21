@@ -27,6 +27,10 @@ dev = [
     "pytest-mock>=3.14.0",
     "responses>=0.25.0",
 ]
+notebooks = [
+    "marimo>=0.15.0",
+    "plotly>=6.0.0",
+]
 
 [project.scripts]
 vgc-recommender = "vgc_recommender:main"
@@ -75,6 +79,7 @@ ignore = [
 "scripts/*.py" = ["T201", "E501"]  # print and line length allowed in CLI scripts
 "**/cli.py" = ["T201", "E501"]     # print and line length allowed in CLI entry points
 "**/compute.py" = ["E501"]         # line length allowed in docstrings
+"notebooks/*.py" = ["T201", "E501", "F821", "F841", "F401", "B018", "PLR0917", "PLR1711", "PLR0912", "RUF001", "RUF005", "RUF015", "C408", "C420"]  # notebook: relaxed rules for reactive marimo graph
 
 [tool.ruff.lint.isort]
 known-first-party = ["vgc_recommender"]

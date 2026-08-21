@@ -1,7 +1,7 @@
 """Gold layer — heuristic calculations for Regulation M-B.
 
 Computes composite scores, synergy matrices, and role vectors for
-the 165 legal Pokémon in the current format.
+legal Pokémon in the current format.
 
 Phase 1 approximations. Real scores will use Pikalytics usage data (Phase 2).
 """
@@ -16,6 +16,8 @@ import psycopg2
 from vgc_recommender.pipeline.config.logging import get_logger
 
 logger = get_logger(__name__)
+
+NUM_TYPES = 18
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -90,7 +92,7 @@ SQLUPSERT_ROLE = """
 
 
 def get_legal_species_ids(
-    conn: psycopg2.extensions.connection, format_id: int = 1
+    conn: psycopg2.extensions.connection, format_id: int
 ) -> set[int]:
     """Return set of legal species IDs for the given format."""
     with conn.cursor() as cur:
@@ -103,18 +105,31 @@ def get_legal_species_ids(
 # ═══════════════════════════════════════════════════════════════════════
 
 
-def compute_composite_score(conn: psycopg2.extensions.connection) -> int:
+def compute_composite_score(
+    conn: psycopg2.extensions.connection,
+    format_id: int,
+    weights: dict[str, float] | None = None,
+) -> int:
     """Compute composite_score for legal species.
 
-    Formula: 0.40 * stat_power + 0.30 * type_quality + 0.30 * movepool_quality
+    Formula: stat_weight * stat_power + type_weight * type_quality + movepool_weight * movepool_quality
 
     - stat_power: BST normalized to max (0-1)
-    - type_quality: offensive (types hit SE / 18) + defensive (1 - types hit SE / 18)
+    - type_quality: offensive (types hit SE / NUM_TYPES) + defensive (1 - types hit SE / NUM_TYPES)
     - movepool_quality: diversity of move types and categories
     """
-    logger.info("computing_composite_score")
+    if weights is None:
+        from vgc_recommender.pipeline.config.settings import settings
+
+        weights = {
+            "stat_power": settings.gold_composite_stat_weight,
+            "type_quality": settings.gold_composite_type_weight,
+            "movepool_quality": settings.gold_composite_movepool_weight,
+        }
+
+    logger.info("computing_composite_score format_id=%d", format_id)
     today = date.today().isoformat()
-    legal_ids = get_legal_species_ids(conn)
+    legal_ids = get_legal_species_ids(conn, format_id)
 
     if not legal_ids:
         logger.warning("composite_score_no_legal_species")
@@ -178,10 +193,15 @@ def compute_composite_score(conn: psycopg2.extensions.connection) -> int:
             tq = type_quality.get(sid, 0.0)
             mq = movepool_quality.get(sid, 0.0)
 
-            score = round(0.40 * stat_power + 0.30 * tq + 0.30 * mq, 3)
+            score = round(
+                weights["stat_power"] * stat_power
+                + weights["type_quality"] * tq
+                + weights["movepool_quality"] * mq,
+                3,
+            )
             cur.execute(
                 SQLUPSERT_COMPOSITE,
-                (sid, 1, 0, today, score),
+                (sid, format_id, 0, today, score),
             )
             inserted += 1
 
@@ -278,13 +298,13 @@ def _compute_type_quality(
         offensive_types: set[int] = set()
         for t in types:
             offensive_types |= super_effective_vs.get(t, set())
-        offensive = len(offensive_types) / 18
+        offensive = len(offensive_types) / NUM_TYPES
 
         # Defensive: how many types hit this species SE?
         defensive_weak: set[int] = set()
         for t in types:
             defensive_weak |= weaknesses.get(t, set())
-        defensive = 1 - (len(defensive_weak) / 18)
+        defensive = 1 - (len(defensive_weak) / NUM_TYPES)
 
         result[sid] = round(0.5 * offensive + 0.5 * defensive, 3)
     return result
@@ -327,13 +347,13 @@ def _compute_movepool_quality(
 # ═══════════════════════════════════════════════════════════════════════
 
 
-def compute_synergy_matrix(conn: psycopg2.extensions.connection) -> int:
+def compute_synergy_matrix(conn: psycopg2.extensions.connection, format_id: int) -> int:
     """Compute synergy between all legal species pairs based on type coverage.
 
     Score: -1 (terrible) to 1 (great).
     """
-    logger.info("computing_synergy_matrix")
-    legal_ids = get_legal_species_ids(conn)
+    logger.info("computing_synergy_matrix format_id=%d", format_id)
+    legal_ids = get_legal_species_ids(conn, format_id)
 
     if not legal_ids:
         return 0
@@ -384,7 +404,7 @@ def compute_synergy_matrix(conn: psycopg2.extensions.connection) -> int:
 
                 cur.execute(
                     SQLUPSERT_SYNERGY,
-                    (sid_a, sid_b, 1, synergy),
+                    (sid_a, sid_b, format_id, synergy),
                 )
                 inserted += 1
 
@@ -398,44 +418,44 @@ def compute_synergy_matrix(conn: psycopg2.extensions.connection) -> int:
 # ═══════════════════════════════════════════════════════════════════════
 
 
-def _role_physical_attacker(s: _SpeciesRow) -> float:
+def role_physical_attacker(s: _SpeciesRow) -> float:
     return float(s["base_atk"] + s["base_spe"])
 
 
-def _role_special_attacker(s: _SpeciesRow) -> float:
+def role_special_attacker(s: _SpeciesRow) -> float:
     return float(s["base_spatk"] + s["base_spe"])
 
 
-def _role_physical_wall(s: _SpeciesRow) -> float:
+def role_physical_wall(s: _SpeciesRow) -> float:
     return float(s["base_hp"] + s["base_def"])
 
 
-def _role_special_wall(s: _SpeciesRow) -> float:
+def role_special_wall(s: _SpeciesRow) -> float:
     return float(s["base_hp"] + s["base_spdef"])
 
 
-def _role_mixed_tank(s: _SpeciesRow) -> float:
+def role_mixed_tank(s: _SpeciesRow) -> float:
     return float(s["base_hp"] + s["base_def"] + s["base_spdef"])
 
 
-def _role_fast_support(s: _SpeciesRow) -> float:
+def role_fast_support(s: _SpeciesRow) -> float:
     return float(s["base_spe"] + (s["base_hp"] // 2))
 
 
 ROLE_TEMPLATES: dict[str, Any] = {
-    "physical_attacker": _role_physical_attacker,
-    "special_attacker": _role_special_attacker,
-    "physical_wall": _role_physical_wall,
-    "special_wall": _role_special_wall,
-    "mixed_tank": _role_mixed_tank,
-    "fast_support": _role_fast_support,
+    "physical_attacker": role_physical_attacker,
+    "special_attacker": role_special_attacker,
+    "physical_wall": role_physical_wall,
+    "special_wall": role_special_wall,
+    "mixed_tank": role_mixed_tank,
+    "fast_support": role_fast_support,
 }
 
 
-def compute_role_vectors(conn: psycopg2.extensions.connection) -> int:
+def compute_role_vectors(conn: psycopg2.extensions.connection, format_id: int) -> int:
     """Assign role scores to each legal species based on stat distribution."""
     logger.info("computing_role_vectors")
-    legal_ids = get_legal_species_ids(conn)
+    legal_ids = get_legal_species_ids(conn, format_id)
 
     if not legal_ids:
         return 0
@@ -490,10 +510,14 @@ def compute_role_vectors(conn: psycopg2.extensions.connection) -> int:
 # ═══════════════════════════════════════════════════════════════════════
 
 
-def compute_all_gold(conn: psycopg2.extensions.connection) -> None:
+def compute_all_gold(
+    conn: psycopg2.extensions.connection,
+    format_id: int,
+    weights: dict[str, float] | None = None,
+) -> None:
     """Run all gold layer computations."""
-    logger.info("gold_layer_started")
-    compute_composite_score(conn)
-    compute_synergy_matrix(conn)
-    compute_role_vectors(conn)
-    logger.info("gold_layer_completed")
+    logger.info("gold_layer_started format_id=%d", format_id)
+    compute_composite_score(conn, format_id, weights)
+    compute_synergy_matrix(conn, format_id)
+    compute_role_vectors(conn, format_id)
+    logger.info("gold_layer_completed format_id=%d", format_id)

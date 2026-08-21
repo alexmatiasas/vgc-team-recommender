@@ -30,6 +30,7 @@ dev = [
 
 [project.scripts]
 vgc-recommender = "vgc_recommender:main"
+vgc-gold = "vgc_recommender.pipeline.gold.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.12.5,<0.13.0"]
@@ -67,7 +68,13 @@ ignore = [
     "PLC0415",  # import not at top-level — needed for test isolation
     "TCH",      # type-checking imports — not worth the complexity
     "TC003",    # move stdlib import to type-checking block
+    "ARG001",   # unused function argument — kept for API consistency
 ]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*.py" = ["T201", "E501"]  # print and line length allowed in CLI scripts
+"**/cli.py" = ["T201", "E501"]     # print and line length allowed in CLI entry points
+"**/compute.py" = ["E501"]         # line length allowed in docstrings
 
 [tool.ruff.lint.isort]
 known-first-party = ["vgc_recommender"]

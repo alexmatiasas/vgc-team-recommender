@@ -7,14 +7,14 @@ instead of blocking the pipeline.
 
 from __future__ import annotations
 
-import pandera.pandas as pa
-from pandera import Check, Column
+import pandera.pandas as pa  # type: ignore[reportMissingImports]
+from pandera import Check, Column  # type: ignore[reportMissingImports]
 
 # ═══════════════════════════════════════════════════════════════════════
 # dim_type
 # ═══════════════════════════════════════════════════════════════════════
 
-DimTypeSchema = pa.DataFrameSchema(
+DimTypeSchema = pa.DataFrameSchema(  # type: ignore[misc]
     columns={
         "type_id": Column(
             int,
@@ -31,7 +31,7 @@ DimTypeSchema = pa.DataFrameSchema(
 # dim_type_effectiveness
 # ═══════════════════════════════════════════════════════════════════════
 
-DimTypeEffectivenessSchema = pa.DataFrameSchema(
+DimTypeEffectivenessSchema = pa.DataFrameSchema(  # type: ignore[misc]
     columns={
         "attacking_type_id": Column(int, nullable=False, checks=Check.in_range(1, 18)),  # type: ignore
         "defending_type_id": Column(int, nullable=False, checks=Check.in_range(1, 18)),  # type: ignore
@@ -48,7 +48,7 @@ DimTypeEffectivenessSchema = pa.DataFrameSchema(
 # dim_move
 # ═══════════════════════════════════════════════════════════════════════
 
-DimMoveSchema = pa.DataFrameSchema(
+DimMoveSchema = pa.DataFrameSchema(  # type: ignore[misc]
     columns={
         "move_id": Column(int, nullable=False, unique=True),
         "name": Column(str, nullable=False),
@@ -78,7 +78,7 @@ DimMoveSchema = pa.DataFrameSchema(
 # dim_ability
 # ═══════════════════════════════════════════════════════════════════════
 
-DimAbilitySchema = pa.DataFrameSchema(
+DimAbilitySchema = pa.DataFrameSchema(  # type: ignore[misc]
     columns={
         "ability_id": Column(int, nullable=False, unique=True),
         "name": Column(str, nullable=False),
@@ -91,7 +91,7 @@ DimAbilitySchema = pa.DataFrameSchema(
 # dim_item
 # ═══════════════════════════════════════════════════════════════════════
 
-DimItemSchema = pa.DataFrameSchema(
+DimItemSchema = pa.DataFrameSchema(  # type: ignore[misc]
     columns={
         "item_id": Column(int, nullable=False, unique=True),
         "name": Column(str, nullable=False),
@@ -108,7 +108,7 @@ DimItemSchema = pa.DataFrameSchema(
 # dim_pokemon_species
 # ═══════════════════════════════════════════════════════════════════════
 
-DimPokemonSpeciesSchema = pa.DataFrameSchema(
+DimPokemonSpeciesSchema = pa.DataFrameSchema(  # type: ignore[misc]
     columns={
         "species_id": Column(int, nullable=False, unique=True),
         "name": Column(str, nullable=False),
@@ -127,7 +127,7 @@ DimPokemonSpeciesSchema = pa.DataFrameSchema(
 # Schema registry for iteration
 # ═══════════════════════════════════════════════════════════════════════
 
-DIMENSION_SCHEMAS: dict[str, pa.DataFrameSchema] = {
+DIMENSION_SCHEMAS: dict[str, pa.DataFrameSchema] = {  # type: ignore[misc]
     "dim_type": DimTypeSchema,
     "dim_type_effectiveness": DimTypeEffectivenessSchema,
     "dim_move": DimMoveSchema,

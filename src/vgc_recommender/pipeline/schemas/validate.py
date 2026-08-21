@@ -14,7 +14,9 @@ import pandera.pandas as pa  # type: ignore[reportMissingTypeStubs]
 import psycopg2
 
 from vgc_recommender.pipeline.config.logging import get_logger
-from vgc_recommender.pipeline.schemas.dimensions import DIMENSION_SCHEMAS
+from vgc_recommender.pipeline.schemas.dimensions import (
+    DIMENSION_SCHEMAS,  # type: ignore[reportUnknownVariableType]
+)
 
 logger = get_logger(__name__)
 
@@ -46,16 +48,16 @@ def validate_dimensions(
     """
     report: dict[str, dict[str, Any]] = {}
 
-    for table_name, schema in DIMENSION_SCHEMAS.items():
+    for table_name, schema in DIMENSION_SCHEMAS.items():  # type: ignore[assignment]
         logger.info("validating_table table=%s", table_name)
 
         df = _read_table(conn, table_name)
 
         try:
-            schema.validate(df, lazy=True)
+            schema.validate(df, lazy=True)  # type: ignore[union-attr]
             report[table_name] = {"passed": len(df), "failed": 0, "errors": []}
             logger.info("validation_passed table=%s rows=%d", table_name, len(df))
-        except pa.errors.SchemaErrors as exc:
+        except pa.errors.SchemaErrors as exc:  # type: ignore[union-attr]
             failures = exc.failure_cases  # type: ignore
             n_failures = len(failures)  # type: ignore
 

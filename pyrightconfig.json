@@ -1,7 +1,0 @@
-{
-  "venvPath": ".",
-  "venv": ".venv",
-  "pythonVersion": "3.14",
-  "typeCheckingMode": "strict",
-  "exclude": ["notebooks", ".venv", "node_modules", "__pycache__"]
-}

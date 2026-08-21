@@ -7,9 +7,10 @@ import contextlib
 import json
 import math
 from datetime import date
+from typing import Any
 
-import pandas as pd
-import pandera.pandas as pa
+import pandas as pd  # type: ignore[reportMissingTypeStubs]
+import pandera.pandas as pa  # type: ignore[reportMissingTypeStubs]
 import psycopg2
 
 from vgc_recommender.pipeline.config.logging import get_logger
@@ -25,7 +26,7 @@ def _read_table(conn: psycopg2.extensions.connection, table: str) -> pd.DataFram
         col_names = [desc[0] for desc in cur.description]  # type: ignore
         rows = cur.fetchall()
 
-    df = pd.DataFrame(rows, columns=col_names)
+    df: pd.DataFrame = pd.DataFrame(rows, columns=col_names)  # type: ignore
 
     # psycopg2 returns Decimal for NUMERIC — cast to float
     for col in df.columns:  # type: ignore
@@ -36,12 +37,14 @@ def _read_table(conn: psycopg2.extensions.connection, table: str) -> pd.DataFram
     return df
 
 
-def validate_dimensions(conn: psycopg2.extensions.connection) -> dict[str, dict]:  # type: ignore
+def validate_dimensions(
+    conn: psycopg2.extensions.connection,
+) -> dict[str, dict[str, Any]]:
     """Validate all dimension tables against their Pandera schemas.
 
     Returns a report dict: {table_name: {passed: int, failed: int, errors: [...]}}
     """
-    report: dict[str, dict] = {}  # type: ignore
+    report: dict[str, dict[str, Any]] = {}
 
     for table_name, schema in DIMENSION_SCHEMAS.items():
         logger.info("validating_table table=%s", table_name)

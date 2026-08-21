@@ -2,14 +2,8 @@
 """Seed the database with PokeAPI data.
 
 Usage:
-    python scripts/seed_pokeapi.py
+    uv run python scripts/seed_pokeapi.py
 """
-
-import sys
-from pathlib import Path
-
-# Add project root to path so we can import vgc_recommender
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from vgc_recommender.pipeline.config.logging import get_logger
 from vgc_recommender.pipeline.scrapers.pokeapi import PokeAPIScraper

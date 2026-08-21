@@ -43,7 +43,7 @@ fmt-go:
 
 # Type check Python code
 typecheck:
-    uv run pyright
+    uv run basedpyright
 
 # ── Testing ───────────────────────────────────────────────────────────
 

@@ -6,6 +6,7 @@ Experiments are tracked in MLflow for reproducibility.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any, TypedDict, cast
 
 import mlflow
@@ -19,7 +20,7 @@ from sklearn.metrics import (  # type: ignore[reportUnknownMemberType]
     calinski_harabasz_score,  # type: ignore
     silhouette_score,  # type: ignore
 )
-from sklearn.preprocessing import (
+from sklearn.preprocessing import (  # type: ignore[reportMissingTypeStubs]
     StandardScaler,  # type: ignore[reportUnknownMemberType]
 )
 
@@ -27,6 +28,23 @@ from vgc_recommender.pipeline.config.logging import get_logger
 from vgc_recommender.pipeline.gold.compute import get_legal_species_ids
 
 logger = get_logger(__name__)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Configuration
+# ═══════════════════════════════════════════════════════════════════════
+
+
+@dataclass
+class ClusteringParams:
+    """Parameters for clustering experiments."""
+
+    format_id: int
+    k_values: list[int] = field(default_factory=lambda: [6, 8])
+    dbscan_eps: list[float] = field(default_factory=lambda: [0.5, 0.8, 1.0])
+    dbscan_min_samples: int = 3
+    random_state: int = 42
+    experiment_name: str = "role_clustering"
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -51,13 +69,14 @@ class _StatRow(TypedDict):
 
 def _build_feature_matrix(
     conn: psycopg2.extensions.connection,
+    format_id: int,
 ) -> tuple[list[int], list[list[float]]]:
     """Build normalized stat distribution matrix for legal species.
 
     Returns: (species_ids, feature_matrix)
     Each row is [hp%, atk%, def%, spatk%, spdef%, spe%] of BST.
     """
-    legal_ids = get_legal_species_ids(conn)
+    legal_ids = get_legal_species_ids(conn, format_id)
 
     with conn.cursor() as cur:
         cur.execute(
@@ -104,10 +123,12 @@ def _build_feature_matrix(
 # ═══════════════════════════════════════════════════════════════════════
 
 
-def _run_kmeans(X: Any, k: int, run_name: str) -> tuple[Any, dict[str, float]]:
+def _run_kmeans(
+    X: Any, k: int, run_name: str, random_state: int
+) -> tuple[Any, dict[str, float]]:
     """Run K-means and log to MLflow."""
     with mlflow.start_run(run_name=run_name, nested=True):
-        model = KMeans(n_clusters=k, random_state=42, n_init=10)  # type: ignore[reportArgumentType]
+        model = KMeans(n_clusters=k, random_state=random_state, n_init=10)  # type: ignore[reportArgumentType]
         labels = model.fit_predict(X)  # type: ignore[reportUnknownVariableType]
 
         metrics: dict[str, float] = {}
@@ -212,16 +233,16 @@ def _run_agglomerative(
 
 def run_clustering_experiments(
     conn: psycopg2.extensions.connection,
-    experiment_name: str = "role_clustering",
+    params: ClusteringParams,
 ) -> dict[str, Any]:
     """Run all clustering experiments and return results.
 
-    Compares K-means (k=6, k=8), DBSCAN, and Agglomerative.
+    Compares K-means, DBSCAN, and Agglomerative with given parameters.
     Logs everything to MLflow.
     """
-    logger.info("clustering_experiments_started")
+    logger.info("clustering_experiments_started format_id=%d", params.format_id)
 
-    species_ids, features = _build_feature_matrix(conn)
+    species_ids, features = _build_feature_matrix(conn, params.format_id)
     if not features:
         logger.warning("clustering_no_features")
         return {}
@@ -232,7 +253,7 @@ def run_clustering_experiments(
     scaler = StandardScaler()
     X_scaled = scaler.fit_transform(X)  # type: ignore[reportUnknownVariableType]
 
-    mlflow.set_experiment(experiment_name)  # type: ignore[reportUnknownMemberType]
+    mlflow.set_experiment(params.experiment_name)  # type: ignore[reportUnknownMemberType]
     results: dict[str, Any] = {}
 
     with mlflow.start_run(run_name="all_experiments", nested=True):
@@ -240,17 +261,21 @@ def run_clustering_experiments(
         mlflow.log_param("n_features", X.shape[1])
 
         # K-means experiments
-        for k in [6, 8]:
-            labels, metrics = _run_kmeans(X_scaled, k, f"kmeans_k{k}")
+        for k in params.k_values:
+            labels, metrics = _run_kmeans(
+                X_scaled, k, f"kmeans_k{k}", params.random_state
+            )
             results[f"kmeans_k{k}"] = {"labels": labels, "metrics": metrics}
 
         # DBSCAN experiments
-        for eps in [0.5, 0.8, 1.0]:
-            labels, metrics = _run_dbscan(X_scaled, eps, 3, f"dbscan_eps{eps}")
+        for eps in params.dbscan_eps:
+            labels, metrics = _run_dbscan(
+                X_scaled, eps, params.dbscan_min_samples, f"dbscan_eps{eps}"
+            )
             results[f"dbscan_eps{eps}"] = {"labels": labels, "metrics": metrics}
 
         # Agglomerative experiments
-        for k in [6, 8]:
+        for k in params.k_values:
             labels, metrics = _run_agglomerative(X_scaled, k, f"agglo_k{k}")
             results[f"agglo_k{k}"] = {"labels": labels, "metrics": metrics}
 

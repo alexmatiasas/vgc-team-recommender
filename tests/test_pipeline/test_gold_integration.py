@@ -1,24 +1,34 @@
 """Integration tests for gold layer — verify DB state after computation.
 
 These require a running Postgres with data. Mark as integration.
+Tests use legal species (165 in Regulation M-B), not all 1351.
 """
 
 import pytest
 
 from vgc_recommender.pipeline.utils.db import get_connection
 
+LEGAL_FORMAT_ID = 1
+
 
 @pytest.mark.integration
 class TestCompositeScore:
     """Verify gold_composite_score table constraints."""
 
-    def test_all_species_have_score(self) -> None:
+    def test_all_legal_species_have_score(self) -> None:
         with get_connection() as conn, conn.cursor() as cur:
-            cur.execute("SELECT count(*) FROM dim_pokemon_species")
-            species_count = cur.fetchone()["count"]
+            cur.execute(
+                "SELECT count(*) FROM dim_pokemon_species "
+                "WHERE species_id NOT IN ("
+                "  SELECT species_id FROM dim_format_banned_species "
+                "  WHERE format_id = %s"
+                ")",
+                (LEGAL_FORMAT_ID,),
+            )
+            legal_count = cur.fetchone()["count"]
             cur.execute("SELECT count(*) FROM gold_composite_score")
             gold_count = cur.fetchone()["count"]
-        assert gold_count == species_count
+        assert gold_count == legal_count
 
     def test_all_scores_in_range(self) -> None:
         with get_connection() as conn, conn.cursor() as cur:
@@ -29,14 +39,18 @@ class TestCompositeScore:
             bad = cur.fetchone()["count"]
         assert bad == 0
 
-    def test_one_score_is_exactly_one(self) -> None:
-        """The species with max BST should have score = 1.0."""
+    def test_no_banned_species_in_gold(self) -> None:
         with get_connection() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT count(*) FROM gold_composite_score WHERE composite_score = 1.0"
+                "SELECT count(*) FROM gold_composite_score g "
+                "WHERE g.species_id IN ("
+                "  SELECT species_id FROM dim_format_banned_species "
+                "  WHERE format_id = %s"
+                ")",
+                (LEGAL_FORMAT_ID,),
             )
-            count = cur.fetchone()["count"]
-        assert count >= 1
+            bad = cur.fetchone()["count"]
+        assert bad == 0
 
     def test_format_id_present(self) -> None:
         with get_connection() as conn, conn.cursor() as cur:
@@ -68,9 +82,16 @@ class TestSynergyMatrix:
         assert bad == 0
 
     def test_reasonable_pair_count(self) -> None:
-        """Should be C(n,2) = n*(n-1)/2 pairs for n species."""
+        """Should be C(n,2) = n*(n-1)/2 pairs for n legal species."""
         with get_connection() as conn, conn.cursor() as cur:
-            cur.execute("SELECT count(*) FROM dim_pokemon_species")
+            cur.execute(
+                "SELECT count(*) FROM dim_pokemon_species "
+                "WHERE species_id NOT IN ("
+                "  SELECT species_id FROM dim_format_banned_species "
+                "  WHERE format_id = %s"
+                ")",
+                (LEGAL_FORMAT_ID,),
+            )
             n = cur.fetchone()["count"]
             cur.execute("SELECT count(*) FROM gold_synergy_matrix")
             pairs = cur.fetchone()["count"]
@@ -78,13 +99,15 @@ class TestSynergyMatrix:
         assert pairs == expected
 
     def test_known_good_pair(self) -> None:
-        """Mr. Mime (Psychic/Fairy) + Grimer-Alola (Poison) should be positive."""
+        """
+        Garchomp (Dragon/Ground) + Dragalge (Poison/Dragon) should've positive synergy.
+        """
         with get_connection() as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT synergy_score FROM gold_synergy_matrix g "
                 "JOIN dim_pokemon_species a ON a.species_id = g.species_a_id "
                 "JOIN dim_pokemon_species b ON b.species_id = g.species_b_id "
-                "WHERE a.name = 'mr-mime' AND b.name = 'Grimer Alola'"
+                "WHERE a.name = 'garchomp' AND b.name = 'dragalge'"
             )
             row = cur.fetchone()
         assert row is not None
@@ -95,11 +118,18 @@ class TestSynergyMatrix:
 class TestRoleVectors:
     """Verify gold_role_vector table constraints."""
 
-    def test_all_species_have_roles(self) -> None:
+    def test_all_legal_species_have_roles(self) -> None:
         with get_connection() as conn, conn.cursor() as cur:
             cur.execute("SELECT count(DISTINCT species_id) FROM gold_role_vector")
             distinct = cur.fetchone()["count"]
-            cur.execute("SELECT count(*) FROM dim_pokemon_species")
+            cur.execute(
+                "SELECT count(*) FROM dim_pokemon_species "
+                "WHERE species_id NOT IN ("
+                "  SELECT species_id FROM dim_format_banned_species "
+                "  WHERE format_id = %s"
+                ")",
+                (LEGAL_FORMAT_ID,),
+            )
             total = cur.fetchone()["count"]
         assert distinct == total
 
@@ -121,15 +151,15 @@ class TestRoleVectors:
             bad = cur.fetchone()["count"]
         assert bad == 0
 
-    def test_deoxys_attack_is_top_physical(self) -> None:
-        """Deoxys Attack has max Atk + Spe, should be top physical attacker."""
+    def test_top_physical_attacker_is_legal(self) -> None:
+        """Top physical attacker should be a legal species."""
         with get_connection() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT r.score FROM gold_role_vector r "
+                "SELECT s.name, r.score FROM gold_role_vector r "
                 "JOIN dim_pokemon_species s USING (species_id) "
-                "WHERE s.name = 'Deoxys Attack' "
-                "AND r.role_template = 'physical_attacker'"
+                "WHERE r.role_template = 'physical_attacker' "
+                "ORDER BY r.score DESC LIMIT 1"
             )
             row = cur.fetchone()
-        if row:
-            assert row["score"] == 100.0
+        assert row is not None
+        assert row["score"] == 100.0

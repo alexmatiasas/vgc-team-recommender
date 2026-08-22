@@ -132,9 +132,9 @@ def load_effectiveness(
         )
         result: dict[tuple[int, int], float] = {}
         for row in cur.fetchall():
-            atk_id = int(row[0])
-            dfn_id = int(row[1])
-            mult = float(row[2])
+            atk_id = int(row["attacking_type_id"])  # type: ignore[index]
+            dfn_id = int(row["defending_type_id"])  # type: ignore[index]
+            mult = float(row["multiplier"])  # type: ignore[index]
             result[(atk_id, dfn_id)] = mult
         return result
 
@@ -207,9 +207,9 @@ def save_type_combo(
                 (t1, t2),
             )
             result = cur.fetchone()
-            combo_id = cast(int, result[0]) if result is not None else 0
+            combo_id = cast(int, result["type_combo_id"]) if result is not None else 0  # type: ignore[index]
         else:
-            combo_id = cast(int, row[0])
+            combo_id = cast(int, row["type_combo_id"])  # type: ignore[index]
 
         for direction in ("defensive", "offensive"):
             for mult, type_ids in type_table[direction].items():
@@ -242,7 +242,7 @@ def load_type_combo(
         row = cur.fetchone()
         if row is None:
             return None
-        combo_id = row[0]
+        combo_id = cast(int, row["type_combo_id"])  # type: ignore[index]
 
         cur.execute(
             "SELECT direction, multiplier, type_id "
@@ -253,8 +253,10 @@ def load_type_combo(
         defensive: dict[float, list[int]] = {m: [] for m in DEFENSIVE_CATEGORY_WEIGHTS}
         offensive: dict[float, list[int]] = {m: [] for m in OFFENSIVE_CATEGORY_WEIGHTS}
 
-        for direction, mult, tid in cur.fetchall():
-            mult_f = float(mult)
+        for r in cur.fetchall():
+            direction: str = r["direction"]  # type: ignore[index]
+            mult_f = float(r["multiplier"])  # type: ignore[index]
+            tid = cast(int, r["type_id"])  # type: ignore[index]
             target = defensive if direction == "defensive" else offensive
             target.setdefault(mult_f, []).append(tid)
 

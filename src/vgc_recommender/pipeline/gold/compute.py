@@ -1,7 +1,7 @@
 """Gold layer — heuristic calculations for Regulation M-B.
 
 Computes composite scores, synergy matrices, and role vectors for
-legal Pokémon in the current format.
+legal Pokemon in the current format.
 
 Phase 1 approximations. Real scores will use Pikalytics usage data (Phase 2).
 """
@@ -14,36 +14,14 @@ from typing import Any, TypedDict, cast
 import psycopg2
 
 from vgc_recommender.pipeline.config.logging import get_logger
+from vgc_recommender.pipeline.utils.type_table import (
+    compute_defensive_score,
+    compute_offensive_score,
+    compute_type_table,
+    load_effectiveness,
+)
 
 logger = get_logger(__name__)
-
-NUM_TYPES = 18
-
-# Approximate type usage weights in VGC Regulation M-B meta.
-# Source: Victory Road / Pikalytics usage stats (Phase 1 manual estimate).
-# Used to weight type quality: hitting SE at common types = more valuable,
-# being weak to common types = more penalizing.
-# Keys are dim_type.type_id, values sum to ~1.0.
-TYPE_USAGE_WEIGHTS: dict[int, float] = {
-    1: 0.06,  # Normal
-    2: 0.07,  # Fire
-    3: 0.08,  # Water
-    4: 0.04,  # Electric
-    5: 0.03,  # Grass
-    6: 0.03,  # Ice
-    7: 0.04,  # Fighting
-    8: 0.02,  # Poison
-    9: 0.10,  # Ground
-    10: 0.07,  # Flying
-    11: 0.04,  # Psychic
-    12: 0.02,  # Bug
-    13: 0.10,  # Rock
-    14: 0.03,  # Ghost
-    15: 0.07,  # Dragon
-    16: 0.06,  # Dark
-    17: 0.11,  # Steel
-    18: 0.08,  # Fairy
-}
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -194,8 +172,8 @@ def compute_composite_score(
     if max_bst == 0:
         return 0
 
-    # Fetch type effectiveness map
-    weaknesses = get_weaknesses(conn)
+    # Load type effectiveness matrix (once)
+    effectiveness = load_effectiveness(conn)
 
     # Fetch species types
     species_types = get_species_types(conn)
@@ -203,8 +181,8 @@ def compute_composite_score(
     # Fetch movepool data: for each legal species, get move types and categories
     movepool = _get_movepool_features(conn, legal_ids)
 
-    # Compute type quality for each species
-    type_quality = _compute_type_quality(rows, species_types, weaknesses)
+    # Compute type quality for each species using new type tables
+    type_quality = _compute_type_quality(rows, species_types, effectiveness)
 
     # Compute movepool quality for each species
     movepool_quality = _compute_movepool_quality(rows, movepool)
@@ -308,45 +286,27 @@ def _get_movepool_features(
 def _compute_type_quality(
     rows: list[_SpeciesRow],
     species_types: dict[int, list[int]],
-    weaknesses: dict[int, set[int]],
+    effectiveness: dict[tuple[int, int], float],
 ) -> dict[int, tuple[float, float]]:
-    """Compute meta-weighted type quality scores (0-1) for each species.
+    """Compute type quality scores (0-1) for each species using type tables.
 
-    Offensive: weighted sum of SE coverage by type usage rate.
-    Defensive: 1 - weighted sum of weaknesses by type usage rate.
+    Uses compute_type_table + compute_defensive_score/compute_offensive_score
+    from type_table.py for proper multi-level effectiveness calculation.
 
     Returns: {species_id: (offensive_score, defensive_score)}
     """
-    total_weight = sum(TYPE_USAGE_WEIGHTS.values())
-
-    # Build reverse map: for each type, what types does it hit SE
-    super_effective_vs: dict[int, set[int]] = {}
-    for def_type, atk_types in weaknesses.items():
-        for atk_type in atk_types:
-            super_effective_vs.setdefault(atk_type, set()).add(def_type)
-
     result: dict[int, tuple[float, float]] = {}
     for row in rows:
         sid = row["species_id"]
-        types = set(species_types.get(sid, []))
+        types = species_types.get(sid, [])
+        if not types:
+            result[sid] = (0.0, 0.5)
+            continue
 
-        # Offensive: weighted coverage
-        offensive_weighted = 0.0
-        for t in types:
-            se_targets = super_effective_vs.get(t, set())
-            for target in se_targets:
-                offensive_weighted += TYPE_USAGE_WEIGHTS.get(target, 0.0)
-        offensive = min(offensive_weighted / total_weight, 1.0)
-
-        # Defensive: weighted weaknesses
-        defensive_weak_weighted = 0.0
-        for t in types:
-            attackers = weaknesses.get(t, set())
-            for attacker in attackers:
-                defensive_weak_weighted += TYPE_USAGE_WEIGHTS.get(attacker, 0.0)
-        defensive = 1.0 - min(defensive_weak_weighted / total_weight, 1.0)
-
-        result[sid] = (round(offensive, 3), round(defensive, 3))
+        tt = compute_type_table(types, effectiveness)
+        off = compute_offensive_score(tt)
+        defn = compute_defensive_score(tt)
+        result[sid] = (off, defn)
     return result
 
 

@@ -64,6 +64,23 @@ def _():
 
 
 @app.cell
+def _(get_connection):
+    # Load type names and species types for the type table display
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT type_id, name FROM dim_type WHERE type_id <= 18")
+        type_names = {row[0]: row[1] for row in cur.fetchall()}
+
+        cur.execute(
+            "SELECT species_id, type_id FROM species_type ORDER BY species_id, slot"
+        )
+        species_types_map: dict[int, list[int]] = {}
+        for sid, tid in cur.fetchall():
+            species_types_map.setdefault(sid, []).append(tid)
+
+    return species_types_map, type_names
+
+
+@app.cell
 def _(get_connection, pd):
     FORMAT_ID = 1
 
@@ -165,6 +182,76 @@ def _(composite_df, mo, px, species_select):
             mo.md(weights_info),
         ]
     )
+
+
+@app.cell
+def _(composite_df, get_connection, mo, species_select, species_types_map, type_names):
+    sel = species_select.value
+    row = composite_df[composite_df["name"] == sel].iloc[0]
+    sid = int(row["species_id"])
+    types = species_types_map.get(sid, [])
+    type_labels = [type_names.get(t, f"Type {t}") for t in types]
+    type_label_str = "/".join(type_labels)
+
+    from vgc_recommender.pipeline.utils.type_table import (
+        compute_defensive_score,
+        compute_offensive_score,
+        compute_type_table,
+        load_effectiveness,
+    )
+
+    with get_connection() as conn:
+        eff = load_effectiveness(conn)
+    tt = compute_type_table(types, eff)
+    def_score = compute_defensive_score(tt)
+    off_score = compute_offensive_score(tt)
+
+    MULTIPLIER_LABELS = {
+        0.0: "Immune (0x)",
+        0.25: "Very Low (0.25x)",
+        0.5: "Not Very Effective (0.5x)",
+        1.0: "Neutral (1x)",
+        2.0: "Super Effective (2x)",
+        4.0: "4x Weak",
+    }
+
+    def build_table(title: str, data: dict, score: float) -> mo.Html:
+        rows_html = ""
+        for mult in [0.0, 0.25, 0.5, 1.0, 2.0, 4.0]:
+            tids = data.get(mult, [])
+            if not tids:
+                continue
+            names = [type_names.get(t, f"Type {t}") for t in tids]
+            label = MULTIPLIER_LABELS.get(mult, f"{mult}x")
+            badge_color = {
+                0.0: "#22c55e",
+                0.25: "#86efac",
+                0.5: "#bbf7d0",
+                1.0: "#e5e7eb",
+                2.0: "#fca5a5",
+                4.0: "#ef4444",
+            }.get(mult, "#e5e7eb")
+            names_html = ", ".join(
+                f'<span style="background:#1e293b;color:#e2e8f0;padding:1px 6px;border-radius:4px;margin:1px;font-size:0.85em">{n}</span>'
+                for n in names
+            )
+            rows_html += (
+                f'<tr><td style="padding:4px 8px;white-space:nowrap">'
+                f'<span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:{badge_color};margin-right:6px;vertical-align:middle"></span>'
+                f"{label}</td>"
+                f'<td style="padding:4px 8px">{names_html}</td></tr>'
+            )
+
+        return mo.Html(
+            f'<div style="margin-bottom:12px">'
+            f'<h4 style="margin:0 0 4px 0">{title} — {type_label_str} (score: {score:.3f})</h4>'
+            f'<table style="border-collapse:collapse;font-size:0.9em">{rows_html}</table>'
+            f"</div>"
+        )
+
+    defensive_html = build_table("Defensive", tt["defensive"], def_score)
+    offensive_html = build_table("Offensive", tt["offensive"], off_score)
+    return mo.vstack([defensive_html, offensive_html])
 
 
 @app.cell

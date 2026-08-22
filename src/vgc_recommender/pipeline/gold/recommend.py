@@ -12,11 +12,11 @@ import psycopg2
 
 from vgc_recommender.pipeline.config.logging import get_logger
 from vgc_recommender.pipeline.gold.compute import (
-    NUM_TYPES,
     get_legal_species_ids,
     get_species_types,
     get_weaknesses,
 )
+from vgc_recommender.pipeline.utils.type_table import NUM_TYPES
 
 logger = get_logger(__name__)
 

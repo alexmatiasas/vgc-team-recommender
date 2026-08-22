@@ -15,12 +15,8 @@ synergy matrices, role vectors, clustering, and team building."""
 
 import marimo
 
+__generated_with = "0.24.0"
 app = marimo.App(width="full")
-
-
-# ---------------------------------------------------------------------------
-# Setup
-# ---------------------------------------------------------------------------
 
 
 @app.cell
@@ -39,9 +35,10 @@ def _():
         AgglomerativeClustering,
         DBSCAN,
         KMeans,
+        MinMaxScaler,
+        PCA,
         go,
         mo,
-        np,
         pd,
         px,
         silhouette_score,
@@ -63,17 +60,7 @@ def _():
     from vgc_recommender.pipeline.utils.db import get_connection
     from vgc_recommender.pipeline.utils.sprites import sprite_html, sprite_url
 
-    return (
-        analyze_team_gaps,
-        get_connection,
-        get_legal_species_ids,
-        get_species_types,
-        get_weaknesses,
-        recommend_candidates,
-        score_candidate,
-        sprite_html,
-        sprite_url,
-    )
+    return analyze_team_gaps, get_connection, recommend_candidates, sprite_html
 
 
 @app.cell
@@ -82,22 +69,17 @@ def _(get_connection, pd):
 
     def query_df(sql: str, params: tuple | None = None) -> pd.DataFrame:
         """Execute *sql* and return a DataFrame."""
-        conn = get_connection()
-        try:
-            return pd.read_sql(sql, conn, params=params)
-        finally:
-            conn.close()
+        with get_connection() as conn, conn.cursor() as cur:
+            cur.execute(sql, params or ())
+            cols = [desc[0] for desc in cur.description]
+            rows = cur.fetchall()
+        return pd.DataFrame(rows, columns=cols)
 
     return FORMAT_ID, query_df
 
 
-# ---------------------------------------------------------------------------
-# Section 1 — Composite Scores
-# ---------------------------------------------------------------------------
-
-
 @app.cell
-def _(FORMAT_ID, mo, pd, px, query_df):
+def _(FORMAT_ID, mo, query_df):
     composite_df = query_df(
         """
         SELECT g.species_id, s.name, g.composite_score
@@ -110,7 +92,7 @@ def _(FORMAT_ID, mo, pd, px, query_df):
     )
 
     n_top = mo.ui.slider(start=10, stop=50, step=5, value=30, label="Top N")
-
+    n_top
     return composite_df, n_top
 
 
@@ -132,9 +114,57 @@ def _(composite_df, mo, n_top, px):
         template="plotly_white",
     )
 
-    mo.ui.plotly(fig1)
+    return mo.ui.plotly(fig1)
 
-    return fig1, top_n
+
+@app.cell
+def _(composite_df, mo, px):
+    mo.md("#### Score Breakdown — Why does this Pokémon rank here?")
+    species_names = sorted(composite_df["name"].tolist())
+    return mo.ui.dropdown(
+        options=species_names, label="Select Pokémon", value=species_names[0]
+    )
+
+
+@app.cell
+def _(composite_df, mo, px, species_select):
+    sel = species_select.value
+    row = composite_df[composite_df["name"] == sel].iloc[0]
+
+    score = float(row["composite_score"])
+    stat = float(row["stat_power"])
+    off = float(row["type_offensive"])
+    defn = float(row["type_defensive"])
+    pool = float(row["movepool_quality"])
+
+    # Radar chart with 4 dimensions
+    categories = ["Stat Power", "Type Offense", "Type Defense", "Movepool"]
+    values = [stat, off, defn, pool]
+    values_closed = values + [values[0]]
+    cats_closed = categories + [categories[0]]
+
+    fig = px.line_polar(
+        r=values_closed, theta=cats_closed, fill="toself", range_r=[0, 1]
+    )
+    fig.update_layout(height=350, margin=dict(l=60, r=60, t=40, b=40))
+
+    # Text breakdown
+    weights_info = (
+        f"**{sel}** — Composite: **{score:.3f}**\n\n"
+        f"| Component | Value | Weight | Contribution |\n"
+        f"|---|---|---|---|\n"
+        f"| Stat Power (BST) | {stat:.3f} | 40% | {0.40 * stat:.3f} |\n"
+        f"| Type Offense | {off:.3f} | 30% × 0.5 | {0.30 * 0.5 * off:.3f} |\n"
+        f"| Type Defense | {defn:.3f} | 30% × 0.5 | {0.30 * 0.5 * defn:.3f} |\n"
+        f"| Movepool | {pool:.3f} | 30% | {0.30 * pool:.3f} |"
+    )
+
+    return mo.vstack(
+        [
+            mo.ui.plotly(fig),
+            mo.md(weights_info),
+        ]
+    )
 
 
 @app.cell
@@ -149,20 +179,19 @@ def _(composite_df, mo):
     mo.md(
         f"""### Composite Score Summary
 
-| Metric | Value |
-|--------|-------|
-| Species count | **{count}** |
-| Mean score | **{mean_score:.3f}** |
-| Top | **{top_name}** ({top_score:.3f}) |
-| Bottom | **{bot_name}** ({bot_score:.3f}) |
-"""
+    | Metric | Value |
+    |--------|-------|
+    | Species count | **{count}** |
+    | Mean score | **{mean_score:.3f}** |
+    | Top | **{top_name}** ({top_score:.3f}) |
+    | Bottom | **{bot_name}** ({bot_score:.3f}) |
+    """
     )
-
-    return bot_name, bot_score, count, mean_score, top_name, top_score
+    return
 
 
 @app.cell
-def _(FORMAT_ID, n_top, mo, query_df):
+def _(FORMAT_ID, mo, n_top, query_df):
     n_top  # ensure dependency
 
     table_df = query_df(
@@ -176,18 +205,11 @@ def _(FORMAT_ID, n_top, mo, query_df):
         (FORMAT_ID,),
     )
 
-    mo.ui.table(table_df.head(n_top.value))
-
-    return table_df
-
-
-# ---------------------------------------------------------------------------
-# Section 2 — Synergy Matrix
-# ---------------------------------------------------------------------------
+    return mo.ui.table(table_df.head(n_top.value))
 
 
 @app.cell
-def _(FORMAT_ID, mo, pd, query_df, sprite_html):
+def _(FORMAT_ID, mo, query_df):
     synergy_df = query_df(
         """
         SELECT
@@ -211,46 +233,58 @@ def _(FORMAT_ID, mo, pd, query_df, sprite_html):
     dropdown_a = mo.ui.dropdown(options=species_names, label="Species A", value=None)
     dropdown_b = mo.ui.dropdown(options=species_names, label="Species B", value=None)
 
-    return dropdown_a, dropdown_b, species_names, synergy_df
+    return dropdown_a, dropdown_b, synergy_df
 
 
 @app.cell
-def _(dropdown_a, dropdown_b, mo, synergy_df):
+def _(dropdown_a, dropdown_b):
+    dropdown_a
+    dropdown_b
+    return
+
+
+@app.cell
+def _(synergy_df):
     top20 = synergy_df.head(20).copy()
     top20.index = range(1, len(top20) + 1)
 
     bottom20 = synergy_df.tail(20).sort_values("synergy_score").copy()
     bottom20.index = range(1, len(bottom20) + 1)
-
     return bottom20, top20
 
 
 @app.cell
-def _(bottom20, mo, top20):
-    mo.md("#### Top 20 Synergistic Pairs")
-    mo.ui.table(top20)
-
-    return
+def _(mo, top20):
+    return mo.vstack(
+        [
+            mo.md("#### Top 20 Synergistic Pairs"),
+            mo.ui.table(top20),
+        ]
+    )
 
 
 @app.cell
 def _(bottom20, mo):
-    mo.md("#### Bottom 20 (Worst) Pairs")
-    mo.ui.table(bottom20)
-
-    return
-
-
-@app.cell
-def _(FORMAT_ID, dropdown_a, dropdown_b, mo, query_df):
-    mo.md("#### Pair Lookup")
-    mo.ui.hstack([dropdown_a, dropdown_b], gap=2)
-
-    return
+    return mo.vstack(
+        [
+            mo.md("#### Bottom 20 (Worst) Pairs"),
+            mo.ui.table(bottom20),
+        ]
+    )
 
 
 @app.cell
-def _(FORMAT_ID, dropdown_a, dropdown_b, mo, pd, query_df, synergy_df):
+def _(dropdown_a, dropdown_b, mo):
+    return mo.vstack(
+        [
+            mo.md("#### Pair Lookup"),
+            mo.ui.hstack([dropdown_a, dropdown_b], gap=2),
+        ]
+    )
+
+
+@app.cell
+def _(dropdown_a, dropdown_b, mo, synergy_df):
     lookup_result = ""
     if dropdown_a.value and dropdown_b.value:
         a, b = dropdown_a.value, dropdown_b.value
@@ -271,12 +305,11 @@ def _(FORMAT_ID, dropdown_a, dropdown_b, mo, pd, query_df, synergy_df):
         lookup_result = "Select two species to look up their synergy score."
 
     mo.md(lookup_result)
-
-    return lookup_result
+    return
 
 
 @app.cell
-def _(FORMAT_ID, mo, pd, query_df, sprite_html):
+def _(FORMAT_ID, pd, query_df):
     known_pairs = [
         ("Garchomp", "Dragalge"),
         ("Charizard", "Clefable"),
@@ -321,25 +354,21 @@ def _(FORMAT_ID, mo, pd, query_df, sprite_html):
         )
     known_df = pd.DataFrame(known_rows)
     known_df.index = range(1, len(known_df) + 1)
-
-    return known_df, known_pairs, synergy_full
+    return (known_df,)
 
 
 @app.cell
 def _(known_df, mo):
-    mo.md("#### Known VGC Meta Pairs")
-    mo.ui.table(known_df)
-
-    return
-
-
-# ---------------------------------------------------------------------------
-# Section 3 — Role Vectors
-# ---------------------------------------------------------------------------
+    return mo.vstack(
+        [
+            mo.md("#### Known VGC Meta Pairs"),
+            mo.ui.table(known_df),
+        ]
+    )
 
 
 @app.cell
-def _(FORMAT_ID, mo, pd, px, query_df, sprite_html):
+def _(mo, query_df):
     roles_df = query_df(
         """
         SELECT r.species_id, s.name, r.role_template, r.score
@@ -367,12 +396,11 @@ def _(FORMAT_ID, mo, pd, px, query_df, sprite_html):
     role_filter = mo.ui.dropdown(
         options=["all"] + role_names, value="all", label="Filter by Role"
     )
-
-    return role_filter, role_names, role_species, roles_df, species_dropdown
+    return role_filter, role_names, roles_df, species_dropdown
 
 
 @app.cell
-def _(mo, px, roles_df, role_names, species_dropdown):
+def _(go, role_names, roles_df, species_dropdown):
     selected_species = species_dropdown.value
     radar_fig = None
 
@@ -399,15 +427,14 @@ def _(mo, px, roles_df, role_names, species_dropdown):
             title=f"Role Profile — {selected_species}",
             template="plotly_white",
         )
-
-    return fig_roles, fig_values, radar_fig, selected_species
+    return (radar_fig,)
 
 
 @app.cell
 def _(mo, radar_fig, species_dropdown):
-    mo.ui.hstack([species_dropdown, mo.ui.plotly(radar_fig) if radar_fig else ""])
-
-    return
+    return mo.ui.hstack(
+        [species_dropdown, mo.ui.plotly(radar_fig) if radar_fig else ""]
+    )
 
 
 @app.cell
@@ -421,17 +448,14 @@ def _(mo, role_filter, roles_df):
     )
     top10.index = range(1, len(top10) + 1)
 
-    mo.md(
-        f"#### Top 10 per Role {'(all roles)' if role_filter.value == 'all' else role_filter.value}"
+    return mo.vstack(
+        [
+            mo.md(
+                f"#### Top 10 per Role {'(all roles)' if role_filter.value == 'all' else role_filter.value}"
+            ),
+            mo.ui.table(top10[["name", "role_template", "score"]]),
+        ]
     )
-    mo.ui.table(top10[["name", "role_template", "score"]])
-
-    return top10
-
-
-# ---------------------------------------------------------------------------
-# Section 4 — Clustering
-# ---------------------------------------------------------------------------
 
 
 @app.cell
@@ -458,7 +482,6 @@ def _(FORMAT_ID, mo, query_df):
     eps_slider = mo.ui.slider(
         start=0.3, stop=1.5, step=0.05, value=0.8, label="eps (DBSCAN)"
     )
-
     return algo_dropdown, cluster_df, eps_slider, k_slider
 
 
@@ -467,13 +490,13 @@ def _(
     AgglomerativeClustering,
     DBSCAN,
     KMeans,
+    MinMaxScaler,
+    PCA,
     algo_dropdown,
     cluster_df,
     eps_slider,
     go,
     k_slider,
-    mo,
-    np,
     silhouette_score,
 ):
     stat_cols = [
@@ -537,12 +560,11 @@ def _(
         yaxis_title="PC2",
         template="plotly_white",
     )
-
-    return X, X2, algo, fig_clust, labels, model_name, sil, vis_df
+    return fig_clust, sil, vis_df
 
 
 @app.cell
-def _(algo_dropdown, eps_slider, fig_clust, k_slider, mo, sil, vis_df):
+def _(algo_dropdown, eps_slider, k_slider, mo, sil, vis_df):
     controls = mo.ui.hstack([algo_dropdown, k_slider, eps_slider], gap=2)
 
     mo.md(
@@ -550,25 +572,16 @@ def _(algo_dropdown, eps_slider, fig_clust, k_slider, mo, sil, vis_df):
         f"**Species clustered:** {len(vis_df)} · "
         f"**Silhouette score:** {sil:.3f}"
     )
-
-    return controls
+    return (controls,)
 
 
 @app.cell
 def _(controls, fig_clust, mo):
-    controls
-    mo.ui.plotly(fig_clust)
-
-    return
-
-
-# ---------------------------------------------------------------------------
-# Section 5 — Team Builder
-# ---------------------------------------------------------------------------
+    return mo.vstack([controls, mo.ui.plotly(fig_clust)])
 
 
 @app.cell
-def _(FORMAT_ID, mo, pd, query_df):
+def _(FORMAT_ID, mo, query_df):
     all_species = query_df(
         """
         SELECT DISTINCT s.species_id, s.name
@@ -602,9 +615,7 @@ def _(FORMAT_ID, mo, pd, query_df):
     weight_role_fit = mo.ui.slider(
         start=0, stop=1, step=0.05, value=0.20, label="Role Fit"
     )
-
     return (
-        all_species,
         species_options,
         team_select,
         weight_coverage,
@@ -626,16 +637,14 @@ def _(mo, sprite_html, team_select):
         if selected_team
         else "### Selected Team\n\n_No species selected yet._"
     )
-
-    return selected_team
+    return (selected_team,)
 
 
 @app.cell
 def _(
     FORMAT_ID,
-    mo,
     pd,
-    query_df,
+    recommend_candidates,
     selected_team,
     species_options,
     weight_coverage,
@@ -664,12 +673,11 @@ def _(
             )
         except Exception:
             rec_df = pd.DataFrame()
-
-    return rec_df, weights
+    return (rec_df,)
 
 
 @app.cell
-def _(mo, rec_df, selected_team, sprite_html):
+def _(mo, rec_df, selected_team):
     if rec_df.empty or not selected_team:
         mo.md(
             "### Recommendations\n\n_Add 1–5 team members above to get recommendations._"
@@ -688,12 +696,11 @@ def _(mo, rec_df, selected_team, sprite_html):
                 ]
             ]
         )
-
     return
 
 
 @app.cell
-def _(FORMAT_ID, go, mo, pd, query_df, rec_df, sprite_html):
+def _(FORMAT_ID, analyze_team_gaps, go, rec_df):
     top_rec_name = None
     radar_fig_rec = None
 
@@ -731,16 +738,19 @@ def _(FORMAT_ID, go, mo, pd, query_df, rec_df, sprite_html):
             )
         except Exception:
             radar_fig_rec = None
-
-    return dims_plot, radar_fig_rec, top_rec_name, vals_plot
+    return radar_fig_rec, top_rec_name
 
 
 @app.cell
 def _(mo, radar_fig_rec, top_rec_name):
     if radar_fig_rec:
-        mo.md(f"### Top Recommendation: **{top_rec_name}**")
-        mo.ui.plotly(radar_fig_rec)
-    return
+        return mo.vstack(
+            [
+                mo.md(f"### Top Recommendation: **{top_rec_name}**"),
+                mo.ui.plotly(radar_fig_rec),
+            ]
+        )
+    return None
 
 
 @app.cell
@@ -758,13 +768,8 @@ def _(
     )
 
     team_select
-
     return
 
-
-# ---------------------------------------------------------------------------
-# Run
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     app.run()

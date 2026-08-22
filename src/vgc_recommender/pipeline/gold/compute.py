@@ -19,6 +19,32 @@ logger = get_logger(__name__)
 
 NUM_TYPES = 18
 
+# Approximate type usage weights in VGC Regulation M-B meta.
+# Source: Victory Road / Pikalytics usage stats (Phase 1 manual estimate).
+# Used to weight type quality: hitting SE at common types = more valuable,
+# being weak to common types = more penalizing.
+# Keys are dim_type.type_id, values sum to ~1.0.
+TYPE_USAGE_WEIGHTS: dict[int, float] = {
+    1: 0.06,  # Normal
+    2: 0.07,  # Fire
+    3: 0.08,  # Water
+    4: 0.04,  # Electric
+    5: 0.03,  # Grass
+    6: 0.03,  # Ice
+    7: 0.04,  # Fighting
+    8: 0.02,  # Poison
+    9: 0.10,  # Ground
+    10: 0.07,  # Flying
+    11: 0.04,  # Psychic
+    12: 0.02,  # Bug
+    13: 0.10,  # Rock
+    14: 0.03,  # Ghost
+    15: 0.07,  # Dragon
+    16: 0.06,  # Dark
+    17: 0.11,  # Steel
+    18: 0.08,  # Fairy
+}
+
 
 # ═══════════════════════════════════════════════════════════════════════
 # Row types — typed wrappers for RealDictRow (which is untyped)
@@ -64,10 +90,16 @@ SQL_LEGAL_SPECIES = """
 
 SQLUPSERT_COMPOSITE = """
     INSERT INTO gold_composite_score
-        (species_id, format_id, region_id, snapshot_date, composite_score)
-    VALUES (%s, %s, %s, %s, %s)
+        (species_id, format_id, region_id, snapshot_date, composite_score,
+         stat_power, type_offensive, type_defensive, movepool_quality)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
     ON CONFLICT (species_id, format_id, region_id, snapshot_date)
-    DO UPDATE SET composite_score = EXCLUDED.composite_score
+    DO UPDATE SET
+        composite_score = EXCLUDED.composite_score,
+        stat_power = EXCLUDED.stat_power,
+        type_offensive = EXCLUDED.type_offensive,
+        type_defensive = EXCLUDED.type_defensive,
+        movepool_quality = EXCLUDED.movepool_quality
 """
 
 SQLUPSERT_SYNERGY = """
@@ -190,7 +222,8 @@ def compute_composite_score(
                 + row["base_spe"]
             )
             stat_power = bst / max_bst
-            tq = type_quality.get(sid, 0.0)
+            tq_off, tq_def = type_quality.get(sid, (0.0, 0.0))
+            tq = round(0.5 * tq_off + 0.5 * tq_def, 3)
             mq = movepool_quality.get(sid, 0.0)
 
             score = round(
@@ -201,7 +234,7 @@ def compute_composite_score(
             )
             cur.execute(
                 SQLUPSERT_COMPOSITE,
-                (sid, format_id, 0, today, score),
+                (sid, format_id, 0, today, score, stat_power, tq_off, tq_def, mq),
             )
             inserted += 1
 
@@ -276,37 +309,44 @@ def _compute_type_quality(
     rows: list[_SpeciesRow],
     species_types: dict[int, list[int]],
     weaknesses: dict[int, set[int]],
-) -> dict[int, float]:
-    """Compute type quality score (0-1) for each species.
+) -> dict[int, tuple[float, float]]:
+    """Compute meta-weighted type quality scores (0-1) for each species.
 
-    Offensive: types_hit_se / 18 (how many types can it hit SE)
-    Defensive: 1 - (types_hitting_se / 18) (fewer weaknesses = better)
-    Combined: 0.5 * offensive + 0.5 * defensive
+    Offensive: weighted sum of SE coverage by type usage rate.
+    Defensive: 1 - weighted sum of weaknesses by type usage rate.
+
+    Returns: {species_id: (offensive_score, defensive_score)}
     """
+    total_weight = sum(TYPE_USAGE_WEIGHTS.values())
+
     # Build reverse map: for each type, what types does it hit SE
     super_effective_vs: dict[int, set[int]] = {}
     for def_type, atk_types in weaknesses.items():
         for atk_type in atk_types:
             super_effective_vs.setdefault(atk_type, set()).add(def_type)
 
-    result: dict[int, float] = {}
+    result: dict[int, tuple[float, float]] = {}
     for row in rows:
         sid = row["species_id"]
         types = set(species_types.get(sid, []))
 
-        # Offensive: how many types can this species hit SE?
-        offensive_types: set[int] = set()
+        # Offensive: weighted coverage
+        offensive_weighted = 0.0
         for t in types:
-            offensive_types |= super_effective_vs.get(t, set())
-        offensive = len(offensive_types) / NUM_TYPES
+            se_targets = super_effective_vs.get(t, set())
+            for target in se_targets:
+                offensive_weighted += TYPE_USAGE_WEIGHTS.get(target, 0.0)
+        offensive = min(offensive_weighted / total_weight, 1.0)
 
-        # Defensive: how many types hit this species SE?
-        defensive_weak: set[int] = set()
+        # Defensive: weighted weaknesses
+        defensive_weak_weighted = 0.0
         for t in types:
-            defensive_weak |= weaknesses.get(t, set())
-        defensive = 1 - (len(defensive_weak) / NUM_TYPES)
+            attackers = weaknesses.get(t, set())
+            for attacker in attackers:
+                defensive_weak_weighted += TYPE_USAGE_WEIGHTS.get(attacker, 0.0)
+        defensive = 1.0 - min(defensive_weak_weighted / total_weight, 1.0)
 
-        result[sid] = round(0.5 * offensive + 0.5 * defensive, 3)
+        result[sid] = (round(offensive, 3), round(defensive, 3))
     return result
 
 

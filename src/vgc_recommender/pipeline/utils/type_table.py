@@ -15,6 +15,7 @@ from vgc_recommender.pipeline.config.logging import get_logger
 logger = get_logger(__name__)
 
 NUM_TYPES = 18
+DEFAULT_LEVEL = 50  # VGC standard; Big formats use 100
 
 # Approximate type usage weights in VGC Regulation M-B meta.
 # Keys are dim_type.type_id, values sum to ~1.0.
@@ -307,12 +308,15 @@ def calculate_damage(  # noqa: PLR0917
     effectiveness: float,
     stab: float,
     accuracy: int | None = None,
+    level: int = DEFAULT_LEVEL,
 ) -> float:
     """Calculate expected damage using Gen V+ formula.
 
     Damage = (floor((floor((floor(2*Level/5)+2)*Power*A/D)/50)+2) * STAB * Effectiveness
 
-    Simplified for Level=50: 0.44 * Power * A / D + 2
+    The constant is: (floor(2*Level/5)+2) / 50
+      Level=50 → 22/50 = 0.44
+      Level=100 → 42/50 = 0.84
 
     Accuracy is applied as: BP * (accuracy / 100)
     Random factor (85-100) is omitted for normalization (affects all equally).
@@ -322,9 +326,9 @@ def calculate_damage(  # noqa: PLR0917
     if accuracy is not None:
         effective_power = base_power * accuracy / 100
 
-    # Gen V+ base damage formula (Level=50)
-    # floor((floor((floor(2*50/5)+2)*Power*A/D)/50)+2 = 0.44 * Power * A / D + 2
-    base_damage = 0.44 * effective_power * stat / avg_def + 2
+    # Gen V+ base damage formula
+    level_factor = (2 * level // 5 + 2) / 50
+    base_damage = level_factor * effective_power * stat / avg_def + 2
 
     # Apply STAB and effectiveness
     return base_damage * stab * effectiveness

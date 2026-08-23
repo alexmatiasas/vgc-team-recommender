@@ -240,3 +240,27 @@ class TestDamageFormula:
         )
         # 4x * 1.5 STAB = 6x multiplier on base damage
         assert damage_4x > damage_neutral * 5
+
+    def test_damage_formula_level100(self):
+        from vgc_recommender.pipeline.utils.type_table import calculate_damage
+
+        damage_50 = calculate_damage(
+            base_power=100,
+            stat=100,
+            avg_def=100,
+            effectiveness=1.0,
+            stab=1.0,
+            accuracy=100,
+            level=50,
+        )
+        damage_100 = calculate_damage(
+            base_power=100,
+            stat=100,
+            avg_def=100,
+            effectiveness=1.0,
+            stab=1.0,
+            accuracy=100,
+            level=100,
+        )
+        # Level100 factor=0.84, Level50 factor=0.44 → ~1.91x more damage
+        assert damage_100 > damage_50 * 1.8

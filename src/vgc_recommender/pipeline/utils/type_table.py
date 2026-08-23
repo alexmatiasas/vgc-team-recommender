@@ -179,6 +179,454 @@ def compute_offensive_score(type_table: TypeTable) -> float:
 
 
 # ===========================================================
+# Type offensive score v2: move-based, meta-weighted
+# ===========================================================
+
+
+def get_species_moves(
+    conn: psycopg2.extensions.connection,
+    species_id: int,
+) -> list[dict[str, Any]]:
+    """Get all moves for a species with base power, type, and category."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT m.move_id, m.name, m.base_power, m.type_id, m.category "
+            "FROM species_move sm "
+            "JOIN dim_move m USING (move_id) "
+            "WHERE sm.species_id = %s AND m.base_power IS NOT NULL",
+            (species_id,),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
+def get_meta_type_combos(
+    conn: psycopg2.extensions.connection,
+    format_id: int,
+) -> dict[tuple[int, ...], float]:
+    """Get frequency of each type combo in the meta (all legal species).
+
+    Returns: {(type1,): freq, (type1, type2): freq, ...}
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT st.species_id, t.type_id "
+            "FROM species_type st "
+            "JOIN dim_type t ON st.type_id = t.type_id "
+            "ORDER BY st.species_id, st.slot"
+        )
+        rows = cur.fetchall()
+
+    species_types: dict[int, list[int]] = {}
+    for row in rows:
+        sid = int(row["species_id"])
+        tid = int(row["type_id"])
+        species_types.setdefault(sid, []).append(tid)
+
+    combo_counts: dict[tuple[int, ...], int] = {}
+    for types in species_types.values():
+        key = tuple(sorted(types))
+        combo_counts[key] = combo_counts.get(key, 0) + 1
+
+    total = sum(combo_counts.values())
+    return {combo: count / total for combo, count in combo_counts.items()}
+
+
+def get_effectiveness_multiplier(
+    attacking_type: int,
+    defending_types: tuple[int, ...],
+    effectiveness: dict[tuple[int, int], float],
+) -> float:
+    """Calculate effectiveness of an attacking type against defending types."""
+    multiplier = 1.0
+    for def_type in defending_types:
+        multiplier *= effectiveness.get((attacking_type, def_type), 1.0)
+    return multiplier
+
+
+def get_average_defense(
+    conn: psycopg2.extensions.connection,
+    format_id: int,
+    physical: bool = True,
+) -> float:
+    """Calculate average defense stat from legal species.
+
+    If usage data exists: weighted by usage_pct.
+    Otherwise: simple average of legal species' defense stats.
+    No hardcoding - all values computed from database.
+    """
+    stat_col = "base_def" if physical else "base_spdef"
+    with conn.cursor() as cur:
+        # Try weighted by usage first
+        cur.execute(
+            f"SELECT SUM(s.{stat_col} * u.usage_pct) / SUM(u.usage_pct) AS avg "
+            "FROM dim_pokemon_species s "
+            "JOIN fact_ladder_usage u USING (species_id) "
+            "WHERE u.format_id = %s",
+            (format_id,),
+        )
+        row = cur.fetchone()
+        if row and row["avg"]:
+            return float(row["avg"])
+
+        # Fallback: average of legal species
+        cur.execute(
+            f"SELECT AVG(s.{stat_col}) AS avg "
+            "FROM dim_pokemon_species s "
+            "WHERE s.species_id NOT IN ("
+            "  SELECT species_id FROM dim_format_banned_species "
+            "  WHERE format_id = %s"
+            ")",
+            (format_id,),
+        )
+        row = cur.fetchone()
+        return float(row["avg"]) if row and row["avg"] else 100.0
+
+
+def get_species_types(
+    conn: psycopg2.extensions.connection,
+    species_id: int,
+) -> list[int]:
+    """Get types for a species."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT type_id FROM species_type WHERE species_id = %s ORDER BY slot",
+            (species_id,),
+        )
+        return [int(row["type_id"]) for row in cur.fetchall()]
+
+
+def get_stab_bonus(species_types: list[int], move_type: int) -> float:
+    """Calculate STAB bonus: 1.5 if move type matches species type, 1.0 otherwise."""
+    return 1.5 if move_type in species_types else 1.0
+
+
+def calculate_damage(  # noqa: PLR0917
+    base_power: int,
+    stat: int,
+    avg_def: float,
+    effectiveness: float,
+    stab: float,
+    accuracy: int | None = None,
+) -> float:
+    """Calculate expected damage using Gen V+ formula.
+
+    Damage = (floor((floor((floor(2*Level/5)+2)*Power*A/D)/50)+2) * STAB * Effectiveness
+
+    Simplified for Level=50: 0.44 * Power * A / D + 2
+
+    Accuracy is applied as: BP * (accuracy / 100)
+    Random factor (85-100) is omitted for normalization (affects all equally).
+    """
+    # Apply accuracy penalty to base power
+    effective_power = base_power
+    if accuracy is not None:
+        effective_power = base_power * accuracy / 100
+
+    # Gen V+ base damage formula (Level=50)
+    # floor((floor((floor(2*50/5)+2)*Power*A/D)/50)+2 = 0.44 * Power * A / D + 2
+    base_damage = 0.44 * effective_power * stat / avg_def + 2
+
+    # Apply STAB and effectiveness
+    return base_damage * stab * effectiveness
+
+
+def _get_species_stats(
+    conn: psycopg2.extensions.connection, species_id: int
+) -> tuple[int, int] | None:
+    """Get base_atk and base_spatk for a species."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT base_atk, base_spatk FROM dim_pokemon_species "
+            "WHERE species_id = %s",
+            (species_id,),
+        )
+        stats = cur.fetchone()
+        if not stats:
+            return None
+        return int(stats["base_atk"]), int(stats["base_spatk"])
+
+
+def _load_moves_with_accuracy(
+    conn: psycopg2.extensions.connection, species_id: int
+) -> list[dict[str, Any]]:
+    """Load species moves with accuracy data."""
+    moves = get_species_moves(conn, species_id)
+    if not moves:
+        return moves
+
+    with conn.cursor() as cur:
+        move_ids = [m["move_id"] for m in moves]
+        cur.execute(
+            "SELECT move_id, accuracy FROM dim_move WHERE move_id = ANY(%s)",
+            (move_ids,),
+        )
+        accuracy_map = {
+            int(row["move_id"]): int(row["accuracy"]) if row["accuracy"] else None
+            for row in cur.fetchall()
+        }
+        for move in moves:
+            move["accuracy"] = accuracy_map.get(move["move_id"])
+    return moves
+
+
+def _load_effectiveness_matrix(
+    conn: psycopg2.extensions.connection,
+) -> dict[tuple[int, int], float]:
+    """Load type effectiveness matrix from DB."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT attacking_type_id, defending_type_id, multiplier "
+            "FROM dim_type_effectiveness"
+        )
+        return {
+            (int(row["attacking_type_id"]), int(row["defending_type_id"])): float(
+                row["multiplier"]
+            )
+            for row in cur.fetchall()
+        }
+
+
+def _compute_global_max_damage(
+    conn: psycopg2.extensions.connection,
+    format_id: int,
+    eff_matrix: dict[tuple[int, int], float],
+    avg_def_phys: float,
+    avg_def_spec: float,
+) -> float:
+    """Find max possible damage across all legal species in format."""
+    # For each move type, find max effectiveness it can achieve
+    max_eff_per_type: dict[int, float] = {}
+    for atk_type in range(1, 19):
+        max_eff = max(eff_matrix.get((atk_type, d), 1.0) for d in range(1, 19))
+        max_eff_per_type[atk_type] = max_eff
+
+    all_species_max = 0.0
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT DISTINCT s.species_id "
+            "FROM dim_pokemon_species s "
+            "WHERE s.species_id NOT IN ("
+            "  SELECT species_id FROM dim_format_banned_species "
+            "  WHERE format_id = %s"
+            ")",
+            (format_id,),
+        )
+        legal_ids = [int(row["species_id"]) for row in cur.fetchall()]
+
+    for sid in legal_ids:
+        sid_types = get_species_types(conn, sid)
+        sid_moves = get_species_moves(conn, sid)
+        if not sid_moves:
+            continue
+
+        stats = _get_species_stats(conn, sid)
+        if not stats:
+            continue
+        sid_atk, sid_spatk = stats
+
+        for move in sid_moves:
+            is_phys = move["category"] == "physical"
+            stat = sid_atk if is_phys else sid_spatk
+            avg_def = avg_def_phys if is_phys else avg_def_spec
+            stab = get_stab_bonus(sid_types, move["type_id"])
+            max_eff = max_eff_per_type.get(move["type_id"], 1.0)
+            damage = calculate_damage(
+                base_power=move["base_power"],
+                stat=stat,
+                avg_def=avg_def,
+                effectiveness=max_eff,
+                stab=stab,
+            )
+            all_species_max = max(all_species_max, damage)
+
+    return all_species_max
+
+
+def _best_damage_for_combo(  # noqa: PLR0917
+    moves: list[dict[str, Any]],
+    defender_combo: tuple[int, ...],
+    eff_matrix: dict[tuple[int, int], float],
+    species_types: list[int],
+    base_atk: int,
+    base_spatk: int,
+    avg_def_phys: float,
+    avg_def_spec: float,
+    top_n: int = 1,
+) -> tuple[float, list[dict[str, Any]]]:
+    """Find best SE damage against a specific defender type combo.
+
+    Args:
+        top_n: Number of top moves to average (1 = best only, 3 = top 3 average)
+
+    Returns:
+        Tuple of (damage, list of moves used for calculation)
+    """
+    se_moves: list[tuple[float, dict[str, Any]]] = []
+
+    for move in moves:
+        eff = get_effectiveness_multiplier(move["type_id"], defender_combo, eff_matrix)
+        if eff > 1.0:
+            is_phys = move["category"] == "physical"
+            stat = base_atk if is_phys else base_spatk
+            avg_def = avg_def_phys if is_phys else avg_def_spec
+            stab = get_stab_bonus(species_types, move["type_id"])
+            damage = calculate_damage(
+                base_power=move["base_power"],
+                stat=stat,
+                avg_def=avg_def,
+                effectiveness=eff,
+                stab=stab,
+                accuracy=move.get("accuracy"),
+            )
+            se_moves.append((damage, move))
+
+    if not se_moves:
+        return 0.0, []
+
+    # Sort by damage descending
+    se_moves.sort(key=lambda x: x[0], reverse=True)
+
+    # Take top N
+    top_moves = se_moves[:top_n]
+
+    # Average damage of top N
+    avg_damage = sum(d for d, _ in top_moves) / len(top_moves)
+    return avg_damage, [m for _, m in top_moves]
+
+
+def compute_type_offensive_v2(
+    species_id: int,
+    conn: psycopg2.extensions.connection,
+    format_id: int,
+    top_n: int = 1,
+    verbose: bool = False,
+) -> float:
+    """Compute type_offensive score (0-1) using full damage formula.
+
+    For each defender type combo in the meta:
+    - Calculate expected damage using Gen V+ formula
+    - Apply STAB, effectiveness, accuracy
+    - Weight by combo frequency
+    - Normalize by global max damage in format
+
+    Args:
+        top_n: Number of top SE moves to average per combo (1 = best only)
+        verbose: If True, log detailed breakdown
+    """
+    stats = _get_species_stats(conn, species_id)
+    if not stats:
+        return 0.0
+    base_atk, base_spatk = stats
+
+    species_types = get_species_types(conn, species_id)
+    moves = _load_moves_with_accuracy(conn, species_id)
+    if not moves:
+        return 0.0
+
+    eff_matrix = _load_effectiveness_matrix(conn)
+    avg_def_phys = get_average_defense(conn, format_id, physical=True)
+    avg_def_spec = get_average_defense(conn, format_id, physical=False)
+    meta_combos = get_meta_type_combos(conn, format_id)
+
+    # Get species name for logging
+    species_name = "Unknown"
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT name FROM dim_pokemon_species WHERE species_id = %s",
+            (species_id,),
+        )
+        row = cur.fetchone()
+        if row:
+            species_name = row["name"]
+
+    if verbose:
+        logger.info(
+            "type_offensive_v2_breakdown species=%s types=%s atk=%d spatk=%d "
+            "avg_def_phys=%.1f avg_def_spec=%.1f moves=%d top_n=%d",
+            species_name,
+            species_types,
+            base_atk,
+            base_spatk,
+            avg_def_phys,
+            avg_def_spec,
+            len(moves),
+            top_n,
+        )
+
+    # Calculate damage for each combo
+    combo_scores: dict[tuple[int, ...], float] = {}
+    combo_details: dict[tuple[int, ...], list[dict[str, Any]]] = {}
+    for defender_combo in meta_combos:
+        damage, used_moves = _best_damage_for_combo(
+            moves,
+            defender_combo,
+            eff_matrix,
+            species_types,
+            base_atk,
+            base_spatk,
+            avg_def_phys,
+            avg_def_spec,
+            top_n,
+        )
+        combo_scores[defender_combo] = damage
+        combo_details[defender_combo] = used_moves
+
+        if verbose and damage > 0:
+            combo_names = [str(t) for t in defender_combo]
+            move_names = [m["name"] for m in used_moves]
+            logger.info(
+                "  combo=%s freq=%.3f damage=%.2f moves=%s",
+                "/".join(combo_names),
+                meta_combos[defender_combo],
+                damage,
+                move_names,
+            )
+
+    # Find global max damage for normalization
+    all_species_max = _compute_global_max_damage(
+        conn,
+        format_id,
+        eff_matrix,
+        avg_def_phys,
+        avg_def_spec,
+    )
+
+    if all_species_max == 0:
+        return 0.0
+
+    # Calculate final score: weighted average / global max
+    weighted_sum = sum(
+        meta_combos.get(combo, 0) * damage for combo, damage in combo_scores.items()
+    )
+    score = weighted_sum / all_species_max
+
+    if verbose:
+        logger.info(
+            "type_offensive_v2_result species=%s weighted_sum=%.2f "
+            "global_max=%.2f score=%.4f",
+            species_name,
+            weighted_sum,
+            all_species_max,
+            score,
+        )
+
+    return round(score, 4)
+
+    if all_species_max == 0:
+        return 0.0
+
+    # Calculate final score: weighted average / global max
+    score = (
+        sum(
+            meta_combos.get(combo, 0) * damage for combo, damage in combo_scores.items()
+        )
+        / all_species_max
+    )
+
+    return round(score, 4)
+
+
+# ===========================================================
 # DB read/write for cache
 # ===========================================================
 

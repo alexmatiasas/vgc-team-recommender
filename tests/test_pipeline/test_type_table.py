@@ -97,3 +97,146 @@ class TestTypeUsageWeights:
     def test_all_18_types_covered(self):
         for t in range(1, 19):
             assert t in TYPE_USAGE_WEIGHTS
+
+
+class TestDamageFormula:
+    """Tests for the Gen V+ damage formula implementation."""
+
+    def test_stab_bonus_same_type(self):
+        from vgc_recommender.pipeline.utils.type_table import get_stab_bonus
+
+        assert get_stab_bonus([2], 2) == 1.5  # Fire move on Fire species
+
+    def test_stab_bonus_different_type(self):
+        from vgc_recommender.pipeline.utils.type_table import get_stab_bonus
+
+        assert get_stab_bonus([2], 3) == 1.0  # Water move on Fire species
+
+    def test_stab_bonus_dual_type(self):
+        from vgc_recommender.pipeline.utils.type_table import get_stab_bonus
+
+        assert get_stab_bonus([2, 10], 10) == 1.5  # Flying move on Charizard
+
+    def test_damage_formula_basic(self):
+        from vgc_recommender.pipeline.utils.type_table import calculate_damage
+
+        # 90 BP move, 100 Atk, 100 Def, neutral, no STAB
+        damage = calculate_damage(
+            base_power=90,
+            stat=100,
+            avg_def=100,
+            effectiveness=1.0,
+            stab=1.0,
+            accuracy=100,
+        )
+        assert 40 < damage < 43
+
+    def test_damage_formula_with_stab(self):
+        from vgc_recommender.pipeline.utils.type_table import calculate_damage
+
+        damage_stab = calculate_damage(
+            base_power=90,
+            stat=100,
+            avg_def=100,
+            effectiveness=1.0,
+            stab=1.5,
+            accuracy=100,
+        )
+        damage_no_stab = calculate_damage(
+            base_power=90,
+            stat=100,
+            avg_def=100,
+            effectiveness=1.0,
+            stab=1.0,
+            accuracy=100,
+        )
+        assert damage_stab == damage_no_stab * 1.5
+
+    def test_damage_formula_with_effectiveness(self):
+        from vgc_recommender.pipeline.utils.type_table import calculate_damage
+
+        damage_se = calculate_damage(
+            base_power=90,
+            stat=100,
+            avg_def=100,
+            effectiveness=2.0,
+            stab=1.0,
+            accuracy=100,
+        )
+        damage_neutral = calculate_damage(
+            base_power=90,
+            stat=100,
+            avg_def=100,
+            effectiveness=1.0,
+            stab=1.0,
+            accuracy=100,
+        )
+        assert damage_se == damage_neutral * 2.0
+
+    def test_damage_formula_with_accuracy(self):
+        from vgc_recommender.pipeline.utils.type_table import calculate_damage
+
+        damage_full = calculate_damage(
+            base_power=100,
+            stat=100,
+            avg_def=100,
+            effectiveness=1.0,
+            stab=1.0,
+            accuracy=100,
+        )
+        damage_90 = calculate_damage(
+            base_power=100,
+            stat=100,
+            avg_def=100,
+            effectiveness=1.0,
+            stab=1.0,
+            accuracy=90,
+        )
+        # Accuracy applies to base_power: 100 * 0.9 = 90 effective BP
+        # So damage_90 should be less than damage_full
+        assert damage_90 < damage_full
+        # The ratio should reflect the accuracy penalty
+        assert abs(damage_90 / damage_full - 0.9) < 0.01
+
+    def test_damage_formula_no_accuracy(self):
+        from vgc_recommender.pipeline.utils.type_table import calculate_damage
+
+        damage_no_acc = calculate_damage(
+            base_power=100,
+            stat=100,
+            avg_def=100,
+            effectiveness=1.0,
+            stab=1.0,
+            accuracy=None,
+        )
+        damage_with_acc = calculate_damage(
+            base_power=100,
+            stat=100,
+            avg_def=100,
+            effectiveness=1.0,
+            stab=1.0,
+            accuracy=100,
+        )
+        assert damage_no_acc == damage_with_acc
+
+    def test_damage_formula_4x_effectiveness(self):
+        from vgc_recommender.pipeline.utils.type_table import calculate_damage
+
+        damage_4x = calculate_damage(
+            base_power=100,
+            stat=100,
+            avg_def=100,
+            effectiveness=4.0,
+            stab=1.5,
+            accuracy=100,
+        )
+        damage_neutral = calculate_damage(
+            base_power=100,
+            stat=100,
+            avg_def=100,
+            effectiveness=1.0,
+            stab=1.0,
+            accuracy=100,
+        )
+        # 4x * 1.5 STAB = 6x multiplier on base damage
+        assert damage_4x > damage_neutral * 5

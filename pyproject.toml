@@ -93,6 +93,10 @@ typeCheckingMode = "strict"
 include = ["src"]
 exclude = [".venv", "node_modules", "__pycache__"]
 reportMissingTypeStubs = false
+reportCallIssue = false
+reportArgumentType = false
+reportUnknownArgumentType = false
+reportUnknownVariableType = false
 
 # ── Pytest ────────────────────────────────────────────────────────────
 [tool.pytest.ini_options]

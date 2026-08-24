@@ -42,33 +42,27 @@ class TestNameToSlug:
 class TestSpriteUrl:
     """Test sprite URL construction."""
 
-    def test_default_game(self) -> None:
+    def test_default_fallbacks_to_home(self) -> None:
         url = sprite_url("Garchomp")
-        assert (
-            url
-            == "https://img.pokemondb.net/sprites/scarlet-violet/normal/garchomp.png"
-        )
+        assert url == "https://img.pokemondb.net/sprites/home/normal/garchomp.png"
 
-    def test_custom_game(self) -> None:
-        url = sprite_url("Garchomp", game="sword-shield")
+    def test_custom_game_no_fallback(self) -> None:
+        url = sprite_url("Garchomp", game="sword-shield", fallback=False)
         assert (
             url == "https://img.pokemondb.net/sprites/sword-shield/normal/garchomp.png"
         )
 
-    def test_fallback_for_mega(self) -> None:
-        url = sprite_url("Mega Charizard X")
-        assert "home" in url
+    def test_custom_game_with_fallback(self) -> None:
+        url = sprite_url("Garchomp", game="sword-shield")
+        assert url == "https://img.pokemondb.net/sprites/home/normal/garchomp.png"
 
-    def test_no_fallback_when_disabled(self) -> None:
+    def test_fallback_disabled_returns_game(self) -> None:
         url = sprite_url("Mega Charizard X", fallback=False)
         assert "scarlet-violet" in url
 
     def test_rotom_form(self) -> None:
         url = sprite_url("Rotom-Wash")
-        assert (
-            url
-            == "https://img.pokemondb.net/sprites/scarlet-violet/normal/rotom-wash.png"
-        )
+        assert url == "https://img.pokemondb.net/sprites/home/normal/rotom-wash.png"
 
 
 class TestSpriteHtml:
@@ -96,5 +90,5 @@ class TestSpriteMarkdown:
         md = sprite_markdown("Garchomp")
         assert (
             md
-            == "![Garchomp](https://img.pokemondb.net/sprites/scarlet-violet/normal/garchomp.png)"
+            == "![Garchomp](https://img.pokemondb.net/sprites/home/normal/garchomp.png)"
         )

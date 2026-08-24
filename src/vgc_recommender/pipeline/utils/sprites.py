@@ -74,17 +74,16 @@ def sprite_url(
         'https://img.pokemondb.net/sprites/scarlet-violet/normal/garchomp.png'
         >>> sprite_url("Mr. Rime")
         'https://img.pokemondb.net/sprites/home/normal/mr-rime.png'
+        >>> sprite_url("Spiritomb")
+        'https://img.pokemondb.net/sprites/home/normal/spiritomb.png'
     """
     slug = name_to_slug(name)
-    url = f"{_BASE_URL}/{game}/normal/{slug}.png"
 
     if fallback and game != _FALLBACK_GAME:
-        # Check if primary URL would 404 (heuristic: Mega/Gmax forms not in SV)
-        _SV_MISSING = ("mega", "gigantamax", "mr-rime", "nidoran-f", "nidoran-m")
-        if any(m in slug for m in _SV_MISSING):
-            url = f"{_BASE_URL}/{_FALLBACK_GAME}/normal/{slug}.png"
+        # Home has sprites for ALL species — use as fallback
+        return f"{_BASE_URL}/{_FALLBACK_GAME}/normal/{slug}.png"
 
-    return url
+    return f"{_BASE_URL}/{game}/normal/{slug}.png"
 
 
 def sprite_html(name: str, *, size: int = 48) -> str:

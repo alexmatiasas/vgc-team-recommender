@@ -153,6 +153,7 @@ def _run_kmeans(
             metrics["calinski_harabasz"],
         )
         return cast(Any, labels), metrics
+    raise RuntimeError("MLflow run failed")
 
 
 def _run_dbscan(
@@ -194,6 +195,7 @@ def _run_dbscan(
             metrics["silhouette"],
         )
         return labels, metrics
+    raise RuntimeError("MLflow run failed")
 
 
 def _run_agglomerative(
@@ -224,6 +226,7 @@ def _run_agglomerative(
             metrics["calinski_harabasz"],
         )
         return cast(Any, labels), metrics
+    raise RuntimeError("MLflow run failed")
 
 
 # ═══════════════════════════════════════════════════════════════════════

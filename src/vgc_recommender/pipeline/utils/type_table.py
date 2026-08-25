@@ -188,10 +188,11 @@ def get_species_moves(
     conn: psycopg2.extensions.connection,
     species_id: int,
 ) -> list[dict[str, Any]]:
-    """Get all moves for a species with base power, type, and category."""
+    """Get all moves for a species with base power, type, category, and accuracy."""
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT m.move_id, m.name, m.base_power, m.type_id, m.category "
+            "SELECT m.move_id, m.name, m.base_power, m.type_id, m.category, "
+            "m.accuracy "
             "FROM species_move sm "
             "JOIN dim_move m USING (move_id) "
             "WHERE sm.species_id = %s AND m.base_power IS NOT NULL",
@@ -517,6 +518,27 @@ def compute_type_offensive_v2(
         top_n: Number of top SE moves to average per combo (1 = best only)
         verbose: If True, log detailed breakdown
     """
+    TYPE_NAMES = {
+        1: "Normal",
+        2: "Fire",
+        3: "Water",
+        4: "Electric",
+        5: "Grass",
+        6: "Ice",
+        7: "Fighting",
+        8: "Poison",
+        9: "Ground",
+        10: "Flying",
+        11: "Psychic",
+        12: "Bug",
+        13: "Rock",
+        14: "Ghost",
+        15: "Dragon",
+        16: "Dark",
+        17: "Steel",
+        18: "Fairy",
+    }
+
     stats = _get_species_stats(conn, species_id)
     if not stats:
         return 0.0
@@ -544,11 +566,12 @@ def compute_type_offensive_v2(
             species_name = row["name"]
 
     if verbose:
+        type_labels = "/".join(TYPE_NAMES.get(t, str(t)) for t in species_types)
         logger.info(
             "type_offensive_v2_breakdown species=%s types=%s atk=%d spatk=%d "
             "avg_def_phys=%.1f avg_def_spec=%.1f moves=%d top_n=%d",
             species_name,
-            species_types,
+            type_labels,
             base_atk,
             base_spatk,
             avg_def_phys,
@@ -576,11 +599,11 @@ def compute_type_offensive_v2(
         combo_details[defender_combo] = used_moves
 
         if verbose and damage > 0:
-            combo_names = [str(t) for t in defender_combo]
+            def_labels = "/".join(TYPE_NAMES.get(t, str(t)) for t in defender_combo)
             move_names = [m["name"] for m in used_moves]
             logger.info(
-                "  combo=%s freq=%.3f damage=%.2f moves=%s",
-                "/".join(combo_names),
+                "  defensive-types=%-12s freq=%.3f damage=%.2f moves=%s",
+                def_labels,
                 meta_combos[defender_combo],
                 damage,
                 move_names,

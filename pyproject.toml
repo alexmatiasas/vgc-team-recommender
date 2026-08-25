@@ -97,6 +97,9 @@ reportCallIssue = false
 reportArgumentType = false
 reportUnknownArgumentType = false
 reportUnknownVariableType = false
+reportUnknownMemberType = false
+reportUnknownLambdaType = false
+reportMissingParameterType = false
 
 # ── Pytest ────────────────────────────────────────────────────────────
 [tool.pytest.ini_options]

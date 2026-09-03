@@ -16,14 +16,5 @@ services:
       timeout: 5s
       retries: 10
 
-  adminer:
-    image: adminer
-    container_name: vgc_adminer
-    ports:
-      - "8081:8080"
-    depends_on:
-      postgres:
-        condition: service_healthy
-
 volumes:
   vgc_pgdata:

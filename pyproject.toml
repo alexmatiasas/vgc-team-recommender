@@ -4,33 +4,30 @@ version = "0.1.0"
 description = "VGC team recommender using ML"
 readme = "README.md"
 authors = [
-    { name = "Alejandro Matías Astorga", email = "alejandromatiasastorga@gmail.com" }
+  { name = "Alejandro Matías Astorga", email = "alejandromatiasastorga@gmail.com" },
 ]
 requires-python = ">=3.14"
 dependencies = [
-    "requests>=2.31.0",
-    "psycopg2-binary>=2.9.9",
-    "pydantic>=2.10.0",
-    "pydantic-settings>=2.7.0",
-    "pandas>=2.2.0",
-    "scikit-learn>=1.6.0",
-    "mlflow>=2.20.0",
+  "requests>=2.31.0",
+  "psycopg2-binary>=2.9.9",
+  "pydantic>=2.10.0",
+  "pydantic-settings>=2.7.0",
+  "pandas>=2.2.0",
+  "scikit-learn>=1.6.0",
+  "mlflow>=2.20.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "ruff>=0.15.0",
-    "pyright>=1.1.400",
-    "pandera>=0.25.0",
-    "pytest>=8.0.0",
-    "pytest-cov>=6.0.0",
-    "pytest-mock>=3.14.0",
-    "responses>=0.25.0",
+  "ruff>=0.15.0",
+  "pyright>=1.1.400",
+  "pandera>=0.25.0",
+  "pytest>=8.0.0",
+  "pytest-cov>=6.0.0",
+  "pytest-mock>=3.14.0",
+  "responses>=0.25.0",
 ]
-notebooks = [
-    "marimo>=0.15.0",
-    "plotly>=6.0.0",
-]
+notebooks = ["marimo>=0.15.0", "plotly>=6.0.0"]
 
 [project.scripts]
 vgc-recommender = "vgc_recommender:main"
@@ -48,38 +45,56 @@ src = ["src", "pipeline"]
 
 [tool.ruff.lint]
 select = [
-    "E",     # pycodestyle errors
-    "W",     # pycodestyle warnings
-    "F",     # pyflakes
-    "I",     # isort
-    "B",     # flake8-bugbear
-    "UP",    # pyupgrade
-    "RUF",   # ruff-specific rules
-    "C4",    # flake8-comprehensions
-    "SIM",   # flake8-simplify
-    "PL",    # pylint
-    "RET",   # flake8-return
-    "ARG",   # flake8-unused-arguments
-    "T20",   # flake8-print (disallow print in prod)
-    "PT",    # flake8-pytest-style
-    "TCH",   # flake8-type-checking
-    "ERA",   # eradicate (commented-out code)
+  "E",   # pycodestyle errors
+  "W",   # pycodestyle warnings
+  "F",   # pyflakes
+  "I",   # isort
+  "B",   # flake8-bugbear
+  "UP",  # pyupgrade
+  "RUF", # ruff-specific rules
+  "C4",  # flake8-comprehensions
+  "SIM", # flake8-simplify
+  "PL",  # pylint
+  "RET", # flake8-return
+  "ARG", # flake8-unused-arguments
+  "T20", # flake8-print (disallow print in prod)
+  "PT",  # flake8-pytest-style
+  "TCH", # flake8-type-checking
+  "ERA", # eradicate (commented-out code)
 ]
 ignore = [
-    "PLR0913",  # too many arguments — acceptable in data pipelines
-    "PLR0912",  # too many branches — acceptable in complex transforms
-    "PLR2004",  # magic values in comparisons — acceptable in tests
-    "PLC0415",  # import not at top-level — needed for test isolation
-    "TCH",      # type-checking imports — not worth the complexity
-    "TC003",    # move stdlib import to type-checking block
-    "ARG001",   # unused function argument — kept for API consistency
+  "PLR0913", # too many arguments — acceptable in data pipelines
+  "PLR0912", # too many branches — acceptable in complex transforms
+  "PLR2004", # magic values in comparisons — acceptable in tests
+  "PLC0415", # import not at top-level — needed for test isolation
+  "TCH",     # type-checking imports — not worth the complexity
+  "TC003",   # move stdlib import to type-checking block
+  "ARG001",  # unused function argument — kept for API consistency
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"scripts/*.py" = ["T201", "E501"]  # print and line length allowed in CLI scripts
-"**/cli.py" = ["T201", "E501"]     # print and line length allowed in CLI entry points
-"**/compute.py" = ["E501"]         # line length allowed in docstrings
-"notebooks/*.py" = ["T201", "E501", "F821", "F841", "F401", "B018", "PLR0917", "PLR1711", "PLR0912", "RUF001", "RUF005", "RUF015", "C408", "C420"]  # notebook: relaxed rules for reactive marimo graph
+"scripts/*.py" = ["T201", "E501"] # print and line length allowed in CLI scripts
+"**/cli.py" = [
+  "T201",
+  "E501",
+] # print and line length allowed in CLI entry points
+"**/compute.py" = ["E501"] # line length allowed in docstrings
+"notebooks/*.py" = [
+  "T201",
+  "E501",
+  "F821",
+  "F841",
+  "F401",
+  "B018",
+  "PLR0917",
+  "PLR1711",
+  "PLR0912",
+  "RUF001",
+  "RUF005",
+  "RUF015",
+  "C408",
+  "C420",
+] # notebook: relaxed rules for reactive marimo graph
 
 [tool.ruff.lint.isort]
 known-first-party = ["vgc_recommender"]
@@ -106,6 +121,15 @@ reportMissingParameterType = false
 testpaths = ["tests"]
 addopts = "-v --tb=short --strict-markers"
 markers = [
-    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
-    "integration: marks tests requiring external services",
+  "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+  "integration: marks tests requiring external services",
 ]
+
+[tool.harlequin]
+default_profile = "vgc-db"
+
+[tool.harlequin.profiles.vgc-db]
+adapter = "postgres"
+theme = "nord"
+viewer_max_rows = 100000
+keymap_name = ["vscode"]

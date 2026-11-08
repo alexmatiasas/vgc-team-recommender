@@ -17,11 +17,10 @@ dependencies = [
   "mlflow>=2.20.0",
 ]
 
-[project.optional-dependencies]
+[dependency-groups]
 dev = [
   "ruff>=0.15.0",
   "pyright>=1.1.400",
-  "pandera>=0.25.0",
   "pytest>=8.0.0",
   "pytest-cov>=6.0.0",
   "pytest-mock>=3.14.0",
@@ -30,7 +29,6 @@ dev = [
 notebooks = ["marimo>=0.15.0", "plotly>=6.0.0"]
 
 [project.scripts]
-vgc-recommender = "vgc_recommender:main"
 vgc-gold = "vgc_recommender.pipeline.gold.cli:main"
 
 [build-system]

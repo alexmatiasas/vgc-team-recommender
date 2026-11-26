@@ -84,4 +84,14 @@ migrate-down:
 
 # Create a new migration (usage: just migrate-create add_users_table)
 migrate-create name:
-    migrate create -ext sql -dir db/migrations -seq {{name}}
+    migrate create -ext sql -dir db/migrations -seq {{ name }}
+
+# ── Development ───────────────────────────────────────────────────────
+
+# Run the pipeline (dev mode)
+run-pipeline:
+    cd pipeline && dagster dev
+
+# Run the API (dev mode)
+run-api:
+    cd api && go run cmd/server/main.go
